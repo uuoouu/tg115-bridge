@@ -1,0 +1,7 @@
+telethon==1.46.0
+p115client==0.0.9.7.8.3
+# Optional: much faster MTProto encryption. Comment out if no wheel matches the NAS CPU.
+cryptg==0.6.1
+PySocks==1.7.1
+# IANA time zone database (slim images and Windows do not always ship one).
+tzdata==2025.2

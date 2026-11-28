@@ -1,0 +1,17 @@
+# Build context exclusions: keep the image small and secrets out.
+.git
+.github
+.gitignore
+.env
+data/
+.tmp/
+.testwork/
+.venv/
+.deps/
+**/__pycache__/
+**/*.pyc
+*.sqlite3
+*.sqlite3-*
+*.log
+tg115-bridge.zip
+dist/

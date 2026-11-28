@@ -1,0 +1,99 @@
+"""Tests for the 115 backend: token storage, auth modes and payloads."""
+
+from __future__ import annotations
+
+import unittest
+from pathlib import Path
+
+from .support import TempDir
+from app.core.p115 import OpenTokens, P115Service, TokenStore
+
+
+class TokenStoreTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = TempDir()
+        self.path = Path(self._tmp.name) / "state" / "p115-token.json"
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_roundtrip(self):
+        store = TokenStore(self.path)
+        tokens = OpenTokens(
+            app_id=12345,
+            access_token="access",
+            refresh_token="refresh",
+            expires_at=1700000000.0,
+        )
+        store.save(tokens)
+        loaded = store.load()
+        self.assertIsNotNone(loaded)
+        self.assertEqual(loaded.app_id, 12345)
+        self.assertEqual(loaded.access_token, "access")
+        self.assertEqual(loaded.refresh_token, "refresh")
+        self.assertEqual(loaded.expires_at, 1700000000.0)
+
+    def test_missing_or_broken_file(self):
+        store = TokenStore(self.path)
+        self.assertIsNone(store.load())
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text("not json", encoding="utf-8")
+        self.assertIsNone(store.load())
+        self.path.write_text('{"refresh_token": "r"}', encoding="utf-8")
+        self.assertIsNone(store.load())
+
+
+class OfflinePayloadTest(unittest.TestCase):
+    def test_cookie_payload(self):
+        payload = P115Service._offline_payload(["magnet:x", "https://y"], 42, "cookie")
+        self.assertEqual(payload["url[0]"], "magnet:x")
+        self.assertEqual(payload["url[1]"], "https://y")
+        self.assertEqual(payload["wp_path_id"], 42)
+
+    def test_open_payload(self):
+        payload = P115Service._offline_payload(["magnet:x", "https://y"], 42, "open")
+        self.assertEqual(payload["urls"], "magnet:x\nhttps://y")
+        self.assertEqual(payload["wp_path_id"], 42)
+
+    def test_data_id_parsing(self):
+        self.assertEqual(P115Service._data_id({"data": {"file_id": "99"}}), 99)
+        self.assertEqual(P115Service._data_id({"data": {"cid": 7}}), 7)
+        self.assertEqual(P115Service._data_id({"cid": "8"}), 8)
+        self.assertEqual(P115Service._data_id({"data": {}}), 0)
+
+
+class ReadyTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = TempDir()
+        self.base = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_cookie_mode(self):
+        cookie = self.base / "cookies.txt"
+        service = P115Service(cookie, auth="cookie")
+        self.assertFalse(service.ready())
+        cookie.write_text("UID=1; CID=2; SEID=3; KID=4", encoding="utf-8")
+        self.assertTrue(service.ready())
+        self.assertEqual(service.describe(), "网页 cookie")
+        self.assertTrue(service.cookie_ready())
+
+    def test_open_mode(self):
+        token_file = self.base / "p115-token.json"
+        service = P115Service(
+            self.base / "cookies.txt",
+            auth="open",
+            app_id=555,
+            token_file=token_file,
+        )
+        self.assertFalse(service.ready())
+        TokenStore(token_file).save(
+            OpenTokens(app_id=555, access_token="a", refresh_token="r")
+        )
+        self.assertTrue(service.ready())
+        self.assertIn("555", service.describe())
+
+
+if __name__ == "__main__":
+    unittest.main()

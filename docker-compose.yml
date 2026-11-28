@@ -1,0 +1,29 @@
+services:
+  tg115:
+    build:
+      context: .
+      args:
+        # Chinese NAS: export PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
+    image: tg115-bridge:latest
+    container_name: tg115-bridge
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      # Uncomment when the v2ray proxy runs on the NAS host itself:
+      # - TG_PROXY=socks5://host.docker.internal:1080
+    extra_hosts:
+      # Linux 上 host.docker.internal 需要这条映射（TG_PROXY 使用的场景）。
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./data/downloads:/data/downloads
+      - ./data/state:/data/state
+    ports:
+      - "8099:8099"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

@@ -1,0 +1,197 @@
+"""Application wiring and entry point."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import signal
+import sys
+
+from .config import ConfigError, Settings, ensure_runtime_dirs, load_settings
+from .core.downloader import MediaDownloader
+from .core.ingest import IngestService
+from .core.offline import OfflineService
+from .core.p115 import P115Service
+from .core.queue import TaskQueue
+from .db import Store
+from .health import HealthServer
+from .tg.client import build_client
+from .tg.ingest_bot import IngestBot
+from .tg.notifier import Notifier
+from .tg.offline_bot import OfflineBot
+
+LOGGER = logging.getLogger("tg115")
+
+
+def configure_logging(level: str) -> None:
+    logging.basicConfig(
+        level=getattr(logging, level.upper(), logging.INFO),
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+        stream=sys.stdout,
+    )
+    logging.getLogger("telethon").setLevel(logging.WARNING)
+
+
+async def _run() -> None:
+    settings: Settings = load_settings()
+    configure_logging(settings.log_level)
+    ensure_runtime_dirs(settings)
+
+    store = Store(settings.state_dir / "tasks.sqlite3")
+    recovered = store.fail_unfinished("服务重启，任务中断")
+    if recovered:
+        LOGGER.warning("marked %s interrupted tasks as failed", recovered)
+
+    p115 = P115Service(
+        settings.p115_cookie_file,
+        auth=settings.p115_auth,
+        app_id=settings.p115_app_id,
+        token_file=settings.p115_token_file,
+        logger=LOGGER,
+    )
+    if not p115.ready():
+        if settings.p115_auth == "open":
+            LOGGER.error(
+                "115 开放平台令牌尚未就绪: %s（先在容器内运行 python -m app.p115_login 扫码授权）",
+                settings.p115_token_file,
+            )
+        else:
+            LOGGER.error(
+                "115 cookie 文件缺失或为空: %s（或在容器内运行 python -m app.p115_login --cookie）",
+                settings.p115_cookie_file,
+            )
+
+    clients = {
+        "ingest": build_client(settings, settings.ingest_token, "ingest"),
+        "offline": build_client(settings, settings.offline_token, "offline"),
+    }
+    notifier = Notifier(clients, store, LOGGER)
+    services: dict[str, object] = {}
+
+    async def dispatcher(task: dict) -> None:
+        kind = task.get("kind")
+        service = services.get(kind)
+        if service is None:
+            raise ValueError(f"未知任务类型: {kind}")
+        await service.handle(task)  # type: ignore[attr-defined]
+
+    queue = TaskQueue(
+        store,
+        dispatcher,
+        workers=settings.workers,
+        logger=LOGGER,
+        on_failure=notifier.failure,
+    )
+    downloader = MediaDownloader(
+        store,
+        workers=settings.workers,
+        logger=LOGGER,
+        on_progress=notifier.progress,
+        on_downloaded=queue.put,
+        on_failure=notifier.failure,
+    )
+    services["upload"] = IngestService(settings, store, p115, notifier, LOGGER)
+    services["offline"] = OfflineService(settings, store, p115, notifier, LOGGER)
+
+    ingest_bot = IngestBot(
+        clients["ingest"], settings, store, queue, downloader, LOGGER
+    )
+    offline_bot = OfflineBot(clients["offline"], settings, store, queue, LOGGER)
+    ingest_bot.register()
+    offline_bot.register()
+
+    health = HealthServer(
+        settings.health_port,
+        lambda: {"downloads": downloader.pending(), "uploads": queue.pending()},
+        LOGGER,
+    )
+
+    stop_event = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, stop_event.set)
+        except (NotImplementedError, RuntimeError):  # Windows dev environment
+            pass
+
+    ping_task: asyncio.Task | None = None
+    started: list = []
+    try:
+        for name, token in (
+            ("ingest", settings.ingest_token),
+            ("offline", settings.offline_token),
+        ):
+            client = clients[name]
+            try:
+                await client.start(bot_token=token)
+            except Exception as exc:
+                LOGGER.error("could not start %s bot: %s", name, exc)
+                raise
+            started.append(client)
+            try:
+                me = await client.get_me()
+                LOGGER.info("%s bot online: @%s", name, getattr(me, "username", "?"))
+            except Exception:  # pragma: no cover - cosmetic
+                LOGGER.info("%s bot online", name)
+
+        downloader.start()
+        queue.start()
+        await health.start()
+
+        if settings.session_ping_interval > 0:
+            ping_task = asyncio.create_task(
+                _pinger(clients, settings.session_ping_interval, LOGGER),
+                name="session-ping",
+            )
+
+        LOGGER.info(
+            "service ready: workers=%s download_dir=%s upload_base=%s offline_dir=%s",
+            settings.workers,
+            settings.download_dir,
+            settings.p115_upload_base,
+            settings.p115_offline_dir,
+        )
+        await stop_event.wait()
+        LOGGER.info("shutdown requested")
+    finally:
+        if ping_task is not None:
+            ping_task.cancel()
+            try:
+                await ping_task
+            except (asyncio.CancelledError, Exception):
+                pass
+        await health.stop()
+        await queue.stop()
+        await downloader.stop()
+        for client in started:
+            try:
+                await client.disconnect()
+            except Exception:
+                LOGGER.debug("client disconnect failed", exc_info=True)
+        store.close()
+
+
+async def _pinger(clients: dict, interval: float, logger: logging.Logger) -> None:
+    while True:
+        await asyncio.sleep(interval)
+        for name, client in clients.items():
+            try:
+                await client.get_me()
+            except Exception as exc:
+                logger.warning("session ping for %s failed: %s", name, exc)
+
+
+def run() -> None:
+    try:
+        asyncio.run(_run())
+    except KeyboardInterrupt:
+        pass
+    except ConfigError as exc:
+        configure_logging("INFO")
+        LOGGER.error("configuration error: %s", exc)
+        raise SystemExit(2) from exc
+
+
+if __name__ == "__main__":
+    run()

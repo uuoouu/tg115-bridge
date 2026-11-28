@@ -1,0 +1,24 @@
+services:
+  tg115:
+    # Set TG115_IMAGE in .env, e.g.
+    #   TG115_IMAGE=ghcr.io/<你的GitHub用户名>/tg115-bridge:latest
+    image: ${TG115_IMAGE:?请在 .env 中设置 TG115_IMAGE，例如 ghcr.io/you/tg115-bridge:latest}
+    container_name: tg115-bridge
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      # - TG_PROXY=socks5://host.docker.internal:1080
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./data/downloads:/data/downloads
+      - ./data/state:/data/state
+    ports:
+      - "8099:8099"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

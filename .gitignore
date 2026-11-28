@@ -1,0 +1,23 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.deps/
+.tmp/
+.testwork/
+env/
+.env
+data/
+*.session
+*.session-journal
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+115-cookies.txt
+.idea/
+.vscode/
+.DS_Store
+dist/
+
+# 个人需求文档（不入库）
+telegram转115需求.md
