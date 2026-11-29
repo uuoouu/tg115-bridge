@@ -33,6 +33,13 @@ class TokenStoreTest(unittest.TestCase):
         self.assertEqual(loaded.refresh_token, "refresh")
         self.assertEqual(loaded.expires_at, 1700000000.0)
 
+    def test_roundtrip_without_app_id(self):
+        store = TokenStore(self.path)
+        store.save(OpenTokens(app_id=0, access_token="a", refresh_token="r"))
+        loaded = store.load()
+        self.assertIsNotNone(loaded)
+        self.assertEqual(loaded.app_id, 0)
+
     def test_missing_or_broken_file(self):
         store = TokenStore(self.path)
         self.assertIsNone(store.load())

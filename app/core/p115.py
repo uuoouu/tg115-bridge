@@ -141,9 +141,10 @@ class P115Service:
         tokens = self.token_store.load()
         if tokens is None:
             raise P115APIError(
-                f"115 开放平台令牌不存在: {self.token_store.path}。"
-                "请先在容器内执行 python -m app.p115_login 扫码授权"
-                "（需要 P115_APP_ID，见 README）"
+                f"115 开放平台令牌不存在: {self.token_store.path}。\n"
+                "方式一：在 https://api.oplist.org/ 获取 access_token/refresh_token，然后执行\n"
+                "  python -m app.p115_login --open --access-token ... --refresh-token ...\n"
+                "方式二：配置 P115_APP_ID 后执行 python -m app.p115_login --open 扫码授权"
             )
         client = P115OpenClient(
             access_token=tokens.access_token,

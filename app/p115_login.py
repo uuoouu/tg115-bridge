@@ -33,26 +33,34 @@ def _env(name: str, default: str = "") -> str:
 
 def _login_open(args: argparse.Namespace) -> int:
     app_id = args.app_id or int(_env("P115_APP_ID", "0") or 0)
+
+    # Directly save a token pair obtained elsewhere (e.g. https://api.oplist.org/).
+    # Refreshing only needs the refresh_token, so the app_id is optional here.
+    if args.access_token:
+        if not args.refresh_token:
+            print("--access-token 需要同时提供 --refresh-token", file=sys.stderr)
+            return 2
+        path = Path(args.token_file or _env("P115_TOKEN_FILE", "/data/state/p115-token.json"))
+        TokenStore(path).save(
+            OpenTokens(
+                app_id=app_id,
+                access_token=args.access_token,
+                refresh_token=args.refresh_token,
+                expires_at=0,
+            )
+        )
+        print(f"已保存 access_token/refresh_token 到 {path}（首次调用时会自动刷新）")
+        return 0
+
     if app_id <= 0:
         print(
-            "缺少 P115_APP_ID。请在 115 开放平台创建应用后，把 client_id 填入环境变量。",
+            "缺少 P115_APP_ID。请在 115 开放平台创建应用后，把 client_id 填入环境变量；\n"
+            "或在 https://api.oplist.org/ 获取令牌后用 --access-token/--refresh-token 保存。",
             file=sys.stderr,
         )
         return 2
 
     from p115client import P115OpenClient, check_response
-
-    if args.access_token:
-        tokens = OpenTokens(
-            app_id=app_id,
-            access_token=args.access_token,
-            refresh_token=args.refresh_token,
-            expires_at=time.time() + 7200 if args.access_token else 0,
-        )
-        path = Path(args.token_file or _env("P115_TOKEN_FILE", "/data/state/p115-token.json"))
-        TokenStore(path).save(tokens)
-        print(f"已保存 access_token 到 {path}")
-        return 0
 
     client = P115OpenClient(
         access_token="",

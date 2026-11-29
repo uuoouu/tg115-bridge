@@ -37,8 +37,8 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(settings.p115_auth, "open")
         self.assertEqual(settings.p115_app_id, 1234567)
 
-        with self.assertRaises(ConfigError):
-            load_settings(dict(BASE, P115_AUTH="open"))
+        settings = load_settings(dict(BASE, P115_AUTH="open"))
+        self.assertIsNone(settings.p115_app_id)
         with self.assertRaises(ConfigError):
             load_settings(dict(BASE, P115_AUTH="token"))
         with self.assertRaises(ConfigError):

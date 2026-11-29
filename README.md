@@ -74,7 +74,33 @@ Telegram 链接消息
 
 服务支持两种 115 授权方式，用 `P115_AUTH` 选择（`cookie` / `open`）。
 
-**方式 A：开放平台 `access_token`（推荐，不会像网页 Cookie 那样随机失效）**
+**方式 A：用 api.oplist.org 生成 token（免审核，最快）**
+
+不想等开放平台审核时，可以用 OpenList 的令牌工具直接用 115 App 扫码，拿到标准的开放平台 token：
+
+1. 打开 <https://api.oplist.org/>（国内备用：<https://api.oplist.org.cn/>）。
+2. 下拉框选择「115 验证网盘」，勾选「使用 OpenList 提供的参数」，点「获取 Token」，用 115 App 扫码。
+3. 页面会显示 `access_token` 和 `refresh_token`，复制它们。
+4. 在 NAS 上写入令牌文件（容器已启动时）：
+
+```bash
+docker exec -it tg115-bridge python -m app.p115_login --open \
+  --access-token "粘贴 access_token" \
+  --refresh-token "粘贴 refresh_token"
+```
+
+5. `.env` 设置：
+
+```dotenv
+P115_AUTH=open
+P115_APP_ID=
+```
+
+`P115_APP_ID` 可以留空：自动刷新只需要 `refresh_token`，不需要 app_id。
+
+> 这组 token 属于 OpenList 的 115 应用，权限与稳定性取决于该应用，115 也可能随时调整；长期使用建议还是走方式 B 自己申请应用。
+
+**方式 B：自己申请 115 开放平台应用（官方推荐长期使用）**
 
 1. 打开 <https://open.115.com> 注册开发者（个人开发者需实名信息与用途说明），创建应用并等待审核（官方说明最长 7 个工作日）。
 2. 审核通过后拿到应用的 `client_id`（即 `app_id`），在 `.env` 中设置：
@@ -99,7 +125,7 @@ docker exec -it <容器名> python -m app.p115_login
 > 115 的 refresh_token 是一次性的：每刷新一次就换新，旧值立即作废。请只让本服务读写该文件，不要复制到别处同时使用。
 > 若不想申请开放平台应用，用下面的 Cookie 方式，上传/离线功能相同。
 
-**方式 B：网页 Cookie（无需审核，但会过期）**
+**方式 C：网页 Cookie（临时方案，会过期）**
 
 在浏览器登录 <https://115.com>，从开发者工具（Application → Cookies）或 Cookie 导出插件取得 `UID`、`CID`、`SEID`、`KID`，写成一行保存为 `data/state/115-cookies.txt`（路径可用 `P115_COOKIE_FILE` 修改）：
 
@@ -149,7 +175,7 @@ vi .env
 | `TG_ALLOWED_USER_IDS` | 是 | 允许使用的 Telegram 用户 ID，逗号分隔 |
 | `ALLOW_ANY_USER` | 否 | `true` 时允许任何人（不建议公网机器人开启） |
 | `P115_AUTH` | 否 | `cookie`（默认）或 `open`（开放平台 access_token） |
-| `P115_APP_ID` | open 必填 | 115 开放平台应用的 `client_id` |
+| `P115_APP_ID` | 否 | 自有开放平台应用的 `client_id`；仅扫码授权时需要，用 api.oplist.org 的 token 时可留空 |
 | `P115_TOKEN_FILE` | 否 | 开放平台令牌文件，默认 `STATE_DIR/p115-token.json` |
 | `P115_COOKIE_FILE` | 否 | Cookie 文件，默认 `STATE_DIR/115-cookies.txt` |
 | `P115_UPLOAD_BASE` | 否 | 上传根目录，默认 `/Telegram`，实际落在 `/Telegram/年/月` |
@@ -260,7 +286,7 @@ docker compose -f docker-compose.ghcr.yml up -d
 
 **上传速度慢 / 分片大小？** p115client 单次上传分片 10MB，这是 115 网页上传的常用分片；大文件会顺序上传，受 NAS 上行带宽与 115 服务器限制。秒传命中时会很快完成。
 
-**Cookie 总是过期，能用 115 的 Access Token 吗？** 可以。把 `P115_AUTH` 设为 `open` 并配置开放平台 `P115_APP_ID`，用 `python -m app.p115_login` 扫码一次，服务会保存 access_token + refresh_token 并在过期前自动续期，不需要再管 Cookie。代价是要在 <https://open.115.com> 注册开发者、创建应用并通过审核。如果暂时不想申请，继续用 Cookie 模式，过期后用 `python -m app.p115_login --cookie` 扫码刷新即可，无需重新 build。
+**Cookie 总是过期，能用 115 的 Access Token 吗？** 可以。最快的方式是用 <https://api.oplist.org/> 扫码拿到 access_token/refresh_token，用 `python -m app.p115_login --open --access-token ... --refresh-token ...` 保存，然后设 `P115_AUTH=open`。也可以自己申请开放平台应用：把 `P115_AUTH` 设为 `open` 并配置开放平台 `P115_APP_ID`，用 `python -m app.p115_login` 扫码一次，服务会保存 access_token + refresh_token 并在过期前自动续期，不需要再管 Cookie。代价是要在 <https://open.115.com> 注册开发者、创建应用并通过审核。如果暂时不想申请，继续用 Cookie 模式，过期后用 `python -m app.p115_login --cookie` 扫码刷新即可，无需重新 build。
 
 **上传有进度条吗？** 下载阶段有（百分比、速度、剩余时间，约 2.5 秒刷新一次）。115 的上传/离线接口不返回进度回调，所以上传阶段只显示目录和文件大小，完成后直接给结果。
 

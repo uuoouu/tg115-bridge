@@ -240,10 +240,8 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
             raise ConfigError(f"P115_APP_ID must be an integer, got {app_id_raw!r}") from exc
         if app_id <= 0:
             raise ConfigError("P115_APP_ID must be a positive integer")
-    if p115_auth == "open" and app_id is None:
-        raise ConfigError(
-            "P115_AUTH=open requires P115_APP_ID (the client_id of your 115 open-platform app)"
-        )
+    # P115_APP_ID 仅用于扫码登录/换 token；若使用 api.oplist.org 生成的
+    # access_token + refresh_token，则无需填写（刷新接口只需要 refresh_token）。
     token_raw = _get(env, "P115_TOKEN_FILE")
     token_file = (
         Path(token_raw).expanduser() if token_raw else state_dir / "p115-token.json"
