@@ -137,24 +137,31 @@ UID=12345678; CID=xxxxxxxx; SEID=xxxxxxxx; KID=xxxxxxxx
 
 > Cookie 等同于账号密码，请只放在 NAS 本地，不要提交到 Git。`.gitignore` 已忽略 Cookie 与令牌文件。
 
-### 3. 代理（可选）
+### 3. 代理（可选但国内必配）
 
-如果 NAS 不能直接访问 Telegram，可使用已装好的 v2ray（或任意 HTTP/SOCKS5 代理）：
+Telegram 的 MTProto 端口在中国大陆通常会被重置（日志表现为 `Server closed the connection: 0 bytes read ...` 或 `IncompleteReadError`），此时必须让容器走代理。镜像内已装好 `python-socks`，支持 SOCKS5 / SOCKS4 / HTTP 代理。
 
-```dotenv
-TG_PROXY=socks5://192.168.1.10:1080
-# 或 http://192.168.1.10:8080
-```
-
-Docker Compose 里已加 `host.docker.internal:host-gateway`，如果 v2ray 跑在 NAS 宿主机上，可写：
+在 `.env` 里写：
 
 ```dotenv
 TG_PROXY=socks5://host.docker.internal:1080
+# 或 http://host.docker.internal:10809
+# 带认证：socks5://user:password@192.168.1.10:1080
 ```
 
-115 的上传与离线提交走 NAS 直连网络，不经过该代理（符合“115 不需要代理”的场景）。若 115 也需要代理，请给容器配置全局 HTTP 代理。
+`docker-compose.yml` 已加 `host.docker.internal:host-gateway`，所以代理跑在 NAS 宿主机上时可以直接用 `host.docker.internal`。常见端口：
 
-> 如果 v2ray 本身跑在 Docker 里，优先给它映射宿主机端口（例如 `1080:1080`），然后写 `socks5://host.docker.internal:1080`；也可以把两个容器放进同一 Docker 网络，用容器名访问。
+| 代理程序 | 地址写法 |
+| --- | --- |
+| v2rayN（Windows 电脑） | 需勾选“允许来自局域网的连接”，`socks5://电脑局域网IP:10808` 或 `http://电脑局域网IP:10809` |
+| v2rayA（NAS 上） | `socks5://host.docker.internal:20170` 或 `http://host.docker.internal:20171` |
+| Xray / v2ray 默认入站 | `socks5://host.docker.internal:10808` / `http://host.docker.internal:10809` |
+| v2ray 服务端 | `socks5://host.docker.internal:1080` |
+| Clash / mihomo | `http://host.docker.internal:7890`（mixed 端口同时支持 socks5） |
+
+代理跑在另一个 Docker 容器里时，给它映射宿主机端口（如 `1080:1080`），再写 `host.docker.internal:1080`；或把两个容器放进同一网络用容器名。
+
+启动日志会打印 `telegram proxy: socks5://...`，可确认配置是否生效。115 的上传与离线提交仍走 NAS 直连网络，不经过该代理。若启动时报“无法连接 Telegram”，按提示检查代理地址/端口是否可达。
 
 ## 二、配置
 

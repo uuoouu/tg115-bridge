@@ -62,6 +62,11 @@ async def _run() -> None:
                 settings.p115_cookie_file,
             )
 
+    if settings.proxy is None:
+        LOGGER.warning("telegram proxy: disabled（国内网络通常需要设置 TG_PROXY）")
+    else:
+        LOGGER.info("telegram proxy: %s", settings.proxy.describe())
+
     clients = {
         "ingest": build_client(settings, settings.ingest_token, "ingest"),
         "offline": build_client(settings, settings.offline_token, "offline"),
@@ -127,7 +132,19 @@ async def _run() -> None:
                 await client.start(bot_token=token)
             except Exception as exc:
                 LOGGER.error("could not start %s bot: %s", name, exc)
-                raise
+                if settings.proxy is None:
+                    hint = (
+                        "当前没有配置 TG_PROXY。若在中国大陆网络，需要代理才能连接 Telegram："
+                        "在 .env 设置 TG_PROXY=socks5://host.docker.internal:1080"
+                        "（HTTP 代理用 http://host.docker.internal:10809），然后重新部署。"
+                    )
+                else:
+                    hint = (
+                        f"已配置代理 {settings.proxy.describe()}，但仍无法连接 Telegram："
+                        "请确认该地址/端口能从容器访问、代理支持 SOCKS5 或 HTTP、"
+                        "且 NAS 到代理的网络通畅。"
+                    )
+                raise RuntimeError(f"无法连接 Telegram（{name} bot）。{hint}") from exc
             started.append(client)
             try:
                 me = await client.get_me()

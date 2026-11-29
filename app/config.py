@@ -75,6 +75,11 @@ class ProxyConfig:
             proxy["password"] = self.password
         return proxy
 
+    def describe(self) -> str:
+        """Human-readable endpoint for logs, with credentials masked."""
+        auth = "***@" if self.username else ""
+        return f"{self.scheme}://{auth}{self.host}:{self.port}"
+
 
 @dataclass(frozen=True)
 class Settings:

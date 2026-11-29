@@ -81,6 +81,15 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(socks5h.to_telethon()["proxy_type"], "socks5")
         self.assertTrue(socks5h.to_telethon()["rdns"])
 
+        self.assertEqual(
+            ProxyConfig.parse("socks5://u:secret@10.0.0.2:1080").describe(),
+            "socks5://***@10.0.0.2:1080",
+        )
+        self.assertEqual(
+            ProxyConfig.parse("http://10.0.0.2:8080").describe(),
+            "http://10.0.0.2:8080",
+        )
+
     def test_proxy_rejections(self):
         with self.assertRaises(ValueError):
             ProxyConfig.parse("")
