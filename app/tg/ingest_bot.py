@@ -64,7 +64,7 @@ class IngestBot(BaseBot):
     def register(self) -> None:
         self.register_common()
         self.client.add_event_handler(
-            self.on_album, events.Album(incoming=True)
+            self.on_album, events.Album()
         )
         self.client.add_event_handler(
             self.on_single,
@@ -85,6 +85,8 @@ class IngestBot(BaseBot):
         if not await self.guard(event):
             return
         for message in event.messages:
+            if getattr(message, "out", False):
+                continue
             await self.accept(message)
 
     async def accept(self, message) -> None:

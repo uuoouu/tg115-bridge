@@ -39,8 +39,11 @@ class BaseBot:
 
     # ------------------------------------------------------------- utilities
     async def reply(self, event, text: str) -> None:
+        target = event
+        if not hasattr(event, "reply") and getattr(event, "messages", None):
+            target = event.messages[0]
         try:
-            await event.reply(text, parse_mode="html", link_preview=False)
+            await target.reply(text, parse_mode="html", link_preview=False)
         except Exception as exc:
             self.logger.warning("could not send reply: %s", exc)
 
