@@ -28,6 +28,13 @@ def _has_media(message) -> bool:
         return False
 
 
+def _is_photo(message) -> bool:
+    try:
+        return bool(message.photo)
+    except Exception:
+        return False
+
+
 def _filename_for(message) -> str | None:
     try:
         media_file = message.file
@@ -71,9 +78,10 @@ class IngestBot(BaseBot):
             events.NewMessage(incoming=True, func=self._is_single_media),
         )
 
-    @staticmethod
-    def _is_single_media(event) -> bool:
+    def _is_single_media(self, event) -> bool:
         message = event.message
+        if self.settings.skip_photos and _is_photo(message):
+            return False
         return message.grouped_id is None and _has_media(message)
 
     async def on_single(self, event) -> None:
@@ -87,12 +95,16 @@ class IngestBot(BaseBot):
         for message in event.messages:
             if getattr(message, "out", False):
                 continue
+            if self.settings.skip_photos and _is_photo(message):
+                continue
             await self.accept(message)
 
     async def accept(self, message) -> None:
         """Create one task per media message (albums call this per item)."""
 
         if not _has_media(message):
+            return
+        if self.settings.skip_photos and _is_photo(message):
             return
         filename = _filename_for(message)
         if not filename:

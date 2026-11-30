@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 import unittest
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -55,6 +55,7 @@ class FakeMessage:
         self.sender_id = 2002
         self.is_private = True
         self.out = False
+        self.grouped_id = None
         self.date = datetime(2026, 11, 30, 1, 2, 3, tzinfo=timezone.utc)
         self.text = text
         self.raw_text = text
@@ -136,6 +137,20 @@ class BotTaskWiringTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stored["status"], "queued")
         self.assertEqual(stored["status_message_id"], message.reply_ids[0])
         self.assertEqual(stored["filename"], "movie.mkv")
+
+    async def test_photos_are_skipped_by_default(self) -> None:
+        bot = IngestBot(
+            None, self.settings, self.store, FakeQueue(), FakeDownloader(), LOG
+        )
+        message = FakeMessage()
+        message.document = None
+        message.photo = object()
+        event = SimpleNamespace(message=message)
+
+        self.assertFalse(bot._is_single_media(event))
+
+        bot.settings = replace(self.settings, skip_photos=False)
+        self.assertTrue(bot._is_single_media(event))
 
     async def test_offline_bot_queues_integer_task_id(self) -> None:
         queue = FakeQueue()

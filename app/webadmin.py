@@ -187,6 +187,8 @@ class AdminPanel:
             return await self._fs_list(query)
         if path == "/admin/api/fs/delete" and method == "POST":
             return await self._fs_delete(body)
+        if path == "/admin/api/sync-remote" and method == "POST":
+            return await self._sync_all_remote(body)
         if path.startswith("/admin/api/tasks/") and method == "POST":
             return await self._task_action(path, body)
         return self._json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "接口不存在"})
@@ -238,6 +240,7 @@ class AdminPanel:
             "remote_dir": row.get("remote_dir") or "",
             "remote_path": row.get("remote_path") or "",
             "remote_id": row.get("remote_id") or "",
+            "remote_state": row.get("remote_state") or "",
             "error": row.get("error") or "",
             "created_at": row.get("created_at") or "",
             "updated_at": row.get("updated_at") or "",
@@ -254,6 +257,50 @@ class AdminPanel:
             return path.is_file() and path.stat().st_size > 0
         except OSError:
             return False
+
+    async def _sync_remote(self, task: dict) -> str:
+        remote_id = (task.get("remote_id") or "").strip()
+        if not remote_id:
+            state = "deleted" if task.get("remote_state") == "deleted" else ""
+            self.store.update_task(task["id"], remote_state=state)
+            return state
+        remote_dir = task.get("remote_dir") or self.settings.p115_upload_base
+        exists = await self.p115.file_exists(remote_id, remote_dir)
+        state = "present" if exists else "missing"
+        self.store.update_task(task["id"], remote_state=state)
+        return state
+
+    async def _sync_all_remote(self, body: bytes) -> tuple[int, dict[str, str], bytes]:
+        tasks = [
+            task
+            for task in self.store.list_tasks(limit=200)
+            if (task.get("remote_id") or "").strip()
+        ]
+        by_dir: dict[str, list[dict]] = {}
+        for task in tasks:
+            remote_dir = task.get("remote_dir") or self.settings.p115_upload_base
+            by_dir.setdefault(remote_dir, []).append(task)
+
+        present = missing = errors = 0
+        for remote_dir, group in by_dir.items():
+            try:
+                listing = await self.p115.list_dir(remote_dir)
+                ids = {str(item.get("id")) for item in listing["items"]}
+            except Exception as exc:
+                errors += len(group)
+                self.logger.warning("remote sync failed for %s: %s", remote_dir, exc)
+                continue
+            for task in group:
+                state = "present" if str(task["remote_id"]) in ids else "missing"
+                self.store.update_task(task["id"], remote_state=state)
+                if state == "present":
+                    present += 1
+                else:
+                    missing += 1
+        return self._json(
+            HTTPStatus.OK,
+            {"ok": True, "present": present, "missing": missing, "errors": errors},
+        )
 
     async def _task_action(
         self, path: str, body: bytes
@@ -293,6 +340,25 @@ class AdminPanel:
             self.logger.info("admin deleted local task %s (file removed=%s)", task_id, removed)
             return self._json(HTTPStatus.OK, {"ok": True, "removed": removed})
 
+        if action == "sync-remote":
+            try:
+                state = await self._sync_remote(task)
+            except P115APIError as exc:
+                return self._json(HTTPStatus.BAD_GATEWAY, {"ok": False, "error": str(exc)})
+            return self._json(
+                HTTPStatus.OK,
+                {
+                    "ok": True,
+                    "remote_state": state,
+                    "message": {
+                        "present": "115 文件还在",
+                        "missing": "115 文件已被删除",
+                        "deleted": "已记录为删除",
+                        "": "该任务没有 115 文件 id",
+                    }.get(state, state),
+                },
+            )
+
         if action == "delete-remote":
             remote_id = (task.get("remote_id") or "").strip()
             if not remote_id:
@@ -304,7 +370,7 @@ class AdminPanel:
                 await self.p115.delete_fids([remote_id])
             except P115APIError as exc:
                 return self._json(HTTPStatus.BAD_GATEWAY, {"ok": False, "error": str(exc)})
-            self.store.update_task(task_id, remote_id="")
+            self.store.update_task(task_id, remote_id="", remote_state="deleted")
             self.logger.info("admin deleted 115 file %s from task %s", remote_id, task_id)
             return self._json(HTTPStatus.OK, {"ok": True})
 
@@ -312,6 +378,16 @@ class AdminPanel:
             if task.get("kind") != "upload":
                 return self._json(
                     HTTPStatus.BAD_REQUEST, {"ok": False, "error": "只有文件任务可以上传"}
+                )
+            if task.get("status") in {
+                "queued",
+                "downloading",
+                "uploading",
+                "offline_submitting",
+            }:
+                return self._json(
+                    HTTPStatus.CONFLICT,
+                    {"ok": False, "error": "任务正在运行，请等待结束"},
                 )
             if not self._local_ready(task):
                 return self._json(
@@ -540,6 +616,10 @@ border-radius:9px;padding:10px 14px;opacity:0;transition:.2s;max-width:420px}
 <main>
 <section>
 <h2>最近任务</h2>
+<div class="row" style="align-items:center;gap:10px;margin-bottom:8px">
+<button onclick="syncRemote()">同步 115 状态</button>
+<span class="muted" id="syncInfo"></span>
+</div>
 <div class="counts" id="counts"></div>
 <table><thead><tr><th>ID</th><th>文件</th><th>状态</th><th>大小</th><th>115 路径</th><th>本地文件</th><th>操作</th></tr></thead>
 <tbody id="tasks"><tr><td colspan="7" class="muted">加载中…</td></tr></tbody></table>
@@ -583,15 +663,18 @@ async function loadTasks(){
    const local=t.local_exists?`${fmtBytes(t.local_size)}`:'<span class="muted">已删除/不存在</span>';
    const err=t.error?`<div class="err">${esc(t.error)}</div>`:'';
    const remote=t.remote_path||t.remote_dir||'';
+   const stateText={present:'在 115',missing:'115 已删除',deleted:'已从 115 删除'}[t.remote_state]||'';
+   const stateCls=t.remote_state==='missing'?'err':'muted';
    const delLocal=t.status==='done'||t.status==='failed'?`<button class="danger" onclick="delLocal(${t.id})">删本地</button>`:'';
    const delRemote=t.remote_id?`<button class="danger" onclick="delRemote(${t.id})">删115</button>`:'';
-   const uploadBtn=(t.kind==='upload'&&t.local_exists&&t.status==='failed')?`<button class="primary" onclick="uploadTask(${t.id})">上传115</button>`:'';
+   const syncBtn=t.remote_id?`<button onclick="syncTask(${t.id})">同步</button>`:'';
+   const uploadBtn=(t.kind==='upload'&&t.local_exists&&(t.status==='failed'||t.remote_state==='missing'))?`<button class="primary" onclick="uploadTask(${t.id})">上传115</button>`:'';
    const pauseBtn=(t.status==='queued'||t.status==='downloading')?`<button onclick="pauseTask(${t.id})">暂停</button>`:'';
    const resumeBtn=t.status==='paused'?`<button class="primary" onclick="resumeTask(${t.id})">继续</button>`:'';
    const deleteBtn=(t.status==='queued'||t.status==='downloading'||t.status==='paused')?`<button class="danger" onclick="deleteTask(${t.id})">删除</button>`:'';
    return `<tr><td>${t.id}</td><td><div>${esc(t.filename)}</div><div class="muted">${esc(t.kind)}</div>${err}</td>
    <td><span class="status ${cls}">${esc(STATUS[t.status]||t.status)}</span></td><td>${fmtBytes(t.size||t.local_size)}</td>
-   <td class="mono">${esc(remote)}</td><td>${local}</td><td class="row">${uploadBtn}${pauseBtn}${resumeBtn}${delLocal}${delRemote}${deleteBtn}</td></tr>`;
+   <td class="mono">${esc(remote)}${stateText?`<div class="${stateCls}">${esc(stateText)}</div>`:''}</td><td>${local}</td><td class="row">${uploadBtn}${syncBtn}${pauseBtn}${resumeBtn}${delLocal}${delRemote}${deleteBtn}</td></tr>`;
   }).join('');
  }catch(e){toast(e.message,true);}
 }
@@ -617,6 +700,17 @@ async function pauseTask(id){
 async function resumeTask(id){
  try{await api('/admin/api/tasks/'+id+'/resume',{method:'POST'});toast('已继续');loadTasks();}
  catch(e){toast(e.message,true);}
+}
+async function syncTask(id){
+ try{const d=await api('/admin/api/tasks/'+id+'/sync-remote',{method:'POST'});toast(d.message||'已同步');loadTasks();}
+ catch(e){toast(e.message,true);}
+}
+async function syncRemote(){
+ const info=$('syncInfo');info.textContent='同步中…';
+ try{const d=await api('/admin/api/sync-remote',{method:'POST'});
+  info.textContent=`在 115：${d.present} · 已删除：${d.missing} · 失败：${d.errors}`;
+  toast('115 状态已同步');loadTasks();
+ }catch(e){info.textContent='';toast(e.message,true);}
 }
 async function deleteTask(id){
  if(!confirm('删除任务 #'+id+'？正在下载的任务会停止，本地暂存文件会一并删除。')) return;

@@ -31,6 +31,12 @@ class ConfigTest(unittest.TestCase):
         self.assertIsNone(settings.p115_app_id)
         self.assertEqual(settings.p115_token_file, settings.state_dir / "p115-token.json")
         self.assertEqual(settings.admin_password, "")
+        self.assertTrue(settings.skip_photos)
+
+    def test_skip_photos_can_be_disabled(self):
+        self.assertFalse(load_settings(dict(BASE, SKIP_PHOTOS="false")).skip_photos)
+        with self.assertRaises(ConfigError):
+            load_settings(dict(BASE, SKIP_PHOTOS="maybe"))
 
     def test_admin_password(self):
         settings = load_settings(dict(BASE, ADMIN_PASSWORD="  secret  "))

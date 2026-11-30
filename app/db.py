@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     remote_dir        TEXT    NOT NULL DEFAULT '',
     remote_path       TEXT    NOT NULL DEFAULT '',
     remote_id         TEXT    NOT NULL DEFAULT '',
+    remote_state      TEXT    NOT NULL DEFAULT '',
     size              INTEGER NOT NULL DEFAULT 0,
     expected_size     INTEGER,
     payload           TEXT    NOT NULL DEFAULT '',
@@ -56,6 +57,7 @@ EDITABLE_FIELDS = frozenset(
         "remote_dir",
         "remote_path",
         "remote_id",
+        "remote_state",
         "size",
         "expected_size",
         "payload",
@@ -93,6 +95,10 @@ class Store:
         if "remote_id" not in columns:
             self._conn.execute(
                 "ALTER TABLE tasks ADD COLUMN remote_id TEXT NOT NULL DEFAULT ''"
+            )
+        if "remote_state" not in columns:
+            self._conn.execute(
+                "ALTER TABLE tasks ADD COLUMN remote_state TEXT NOT NULL DEFAULT ''"
             )
 
     def close(self) -> None:

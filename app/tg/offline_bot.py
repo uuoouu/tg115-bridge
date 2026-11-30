@@ -10,6 +10,7 @@ from telethon import events
 from ..config import Settings
 from ..db import Store
 from ..links import extract_links, prefer_high_definition
+from ..paths import month_parts, remote_join
 from . import ui
 from .base import BaseBot
 
@@ -67,11 +68,17 @@ class OfflineBot(BaseBot):
 
         urls = [link.url for link in links]
         selected_note = (
-            f"🎚 已从 {original_count} 个画质链接中自动选择高清版本\\n"
+            f"🎚 已从 {original_count} 个画质链接中自动选择高清版本\n"
             if original_count > len(links)
             else ""
         )
         directory = self.effective_dir(event.chat_id)
+        moment = getattr(event.message, "date", None)
+        if moment is not None:
+            year, month = month_parts(moment, self.settings.tz)
+            target = remote_join(directory, year, month)
+        else:
+            target = directory
         task_id = self.store.create_task(
             kind="offline",
             chat_id=int(event.chat_id),
@@ -80,14 +87,21 @@ class OfflineBot(BaseBot):
             message_id=getattr(event.message, "id", None),
             filename=f"{len(urls)} 个链接",
             remote_dir=directory,
-            payload=json.dumps({"urls": urls}),
+            payload=json.dumps(
+                {
+                    "urls": urls,
+                    "date": getattr(event.message, "date", None).isoformat()
+                    if getattr(event.message, "date", None)
+                    else "",
+                }
+            ),
         )
         try:
             sent = await event.reply(
-                "📥 已收到提交请求\\n"
-                f"🔗 {len(urls)} 个链接\\n"
+                "📥 已收到提交请求\n"
+                f"🔗 {len(urls)} 个链接\n"
                 f"{selected_note}"
-                f"🎯 <code>{ui.esc(directory)}</code>\\n"
+                f"🎯 <code>{ui.esc(target)}</code>\n"
                 "提交到 115 离线下载中…",
                 parse_mode="html",
             )

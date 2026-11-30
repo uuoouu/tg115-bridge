@@ -104,6 +104,7 @@ class Settings:
     workers: int
     max_file_bytes: int
     max_offline_urls: int
+    skip_photos: bool
     health_port: int
     log_level: str
     admin_password: str = ""
@@ -324,6 +325,7 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         workers=workers,
         max_file_bytes=max_file_gb * 1024**3,
         max_offline_urls=max_offline_urls,
+        skip_photos=_get_bool(env, "SKIP_PHOTOS", default=True),
         health_port=health_port,
         log_level=log_level,
         admin_password=admin_password,

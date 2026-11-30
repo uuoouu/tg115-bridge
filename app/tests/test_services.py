@@ -44,11 +44,11 @@ class FakeP115:
     async def ensure_dir(self, remote_dir):
         return {"id": 1}
 
-    async def upload(self, local: Path, remote_dir: str):
+    async def upload(self, local: Path, remote_dir: str, *, filename=None):
         if self.fail:
             raise P115APIError("115 空间不足")
-        self.calls.append((str(local), remote_dir))
-        return {"dir_id": 1, "file_id": 99, "name": local.name, "raw": {}}
+        self.calls.append((str(local), remote_dir, filename))
+        return {"dir_id": 1, "file_id": 99, "name": filename or local.name, "raw": {}}
 
     async def add_offline(self, urls, remote_dir):
         if self.fail:
@@ -94,12 +94,33 @@ class ServiceTest(unittest.IsolatedAsyncioTestCase):
         service = IngestService(self.settings, self.store, p115, self.notifier, None)
         await service.handle(task)
 
-        self.assertEqual(p115.calls, [(str(path), "/Telegram/2026/02")])
+        self.assertEqual(
+            p115.calls, [(str(path), "/Telegram/2026/02", "clip.mp4")]
+        )
         updated = self.store.get_task(task["id"])
         self.assertEqual(updated["status"], "done")
         self.assertEqual(updated["remote_path"], "/Telegram/2026/02/clip.mp4")
         self.assertFalse(path.exists())  # KEEP_LOCAL defaults to false
         self.assertTrue(any("✅" in text for text in self.notifier.edits))
+
+    async def test_upload_keeps_original_filename_on_115(self):
+        path = self.root / "downloads" / "1501_原始 视频.mkv"
+        path.write_bytes(b"x" * 16)
+        task_id = self.store.create_task(
+            kind="upload",
+            chat_id=5,
+            filename="原始 视频.mkv",
+            local_path=str(path),
+            remote_dir="/Telegram",
+            payload=json.dumps({"date": "2026-01-31T17:30:00+00:00"}),
+        )
+        p115 = FakeP115()
+        service = IngestService(self.settings, self.store, p115, self.notifier, None)
+        await service.handle(self.store.get_task(task_id))
+
+        self.assertEqual(p115.calls[0][2], "原始 视频.mkv")
+        updated = self.store.get_task(task_id)
+        self.assertEqual(updated["remote_path"], "/Telegram/2026/02/原始 视频.mkv")
 
     async def test_upload_keeps_local_file_when_configured(self):
         self.settings = replace(self.settings, keep_local=True)
@@ -137,13 +158,15 @@ class ServiceTest(unittest.IsolatedAsyncioTestCase):
             chat_id=5,
             filename="2 个链接",
             remote_dir="/Offline",
-            payload=json.dumps({"urls": urls}),
+            payload=json.dumps(
+                {"urls": urls, "date": "2026-01-31T17:30:00+00:00"}
+            ),
         )
         p115 = FakeP115()
         service = OfflineService(self.settings, self.store, p115, self.notifier, None)
         await service.handle(self.store.get_task(task_id))
 
-        self.assertEqual(p115.calls, [(urls, "/Offline")])
+        self.assertEqual(p115.calls, [(urls, "/Offline/2026/02")])
         self.assertEqual(self.store.get_task(task_id)["status"], "done")
 
     async def test_offline_without_urls_fails(self):
@@ -162,12 +185,19 @@ class ServiceTest(unittest.IsolatedAsyncioTestCase):
         task_id = self.store.create_task(
             kind="offline",
             chat_id=5,
-            payload=json.dumps({"urls": ["https://example.com/f"]}),
+            payload=json.dumps(
+                {
+                    "urls": ["https://example.com/f"],
+                    "date": "2026-01-31T17:30:00+00:00",
+                }
+            ),
         )
         p115 = FakeP115()
         service = OfflineService(self.settings, self.store, p115, self.notifier, None)
         await service.handle(self.store.get_task(task_id))
-        self.assertEqual(p115.calls[0][1], self.settings.p115_offline_dir)
+        self.assertEqual(
+            p115.calls[0][1], self.settings.p115_offline_dir + "/2026/02"
+        )
 
 
 if __name__ == "__main__":

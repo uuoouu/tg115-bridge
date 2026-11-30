@@ -25,20 +25,27 @@ class FakeP115:
     def __init__(self):
         self.listed: list[str] = []
         self.deleted: list[list[int]] = []
+        self.exists_result = True
+        self.checked: list[tuple[str, str]] = []
+        self.items_override = None
 
     async def list_dir(self, path: str):
         self.listed.append(path)
-        return {
-            "path": path,
-            "items": [
+        items = self.items_override
+        if items is None:
+            items = [
                 {"id": 2, "name": "子目录", "is_dir": True, "size": 0},
                 {"id": 1, "name": "a.mkv", "is_dir": False, "size": 1024},
-            ],
-        }
+            ]
+        return {"path": path, "items": items}
 
     async def delete_fids(self, ids):
         self.deleted.append([int(value) for value in ids])
         return {"state": True}
+
+    async def file_exists(self, remote_id, remote_dir):
+        self.checked.append((str(remote_id), remote_dir))
+        return self.exists_result
 
 
 class AdminTest(unittest.IsolatedAsyncioTestCase):
@@ -382,6 +389,39 @@ class AdminTaskActionTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.store.get_task(task_id))
         self.assertFalse(path.exists())
         self.assertIn(task_id, self.downloader.cancelled)
+
+    async def test_sync_remote_marks_missing_file(self):
+        task_id = self.store.create_task(
+            kind="upload",
+            chat_id=1,
+            status="done",
+            remote_id="99",
+            remote_dir="/Telegram/2026/11",
+            filename="movie.mkv",
+        )
+        self.panel.p115.exists_result = False
+        await self.login()
+        status, data = await self.post(f"/admin/api/tasks/{task_id}/sync-remote")
+        self.assertEqual(status, 200)
+        self.assertEqual(data["remote_state"], "missing")
+        self.assertIn("已被删除", data["message"])
+        self.assertEqual(self.store.get_task(task_id)["remote_state"], "missing")
+        self.assertEqual(self.panel.p115.checked, [("99", "/Telegram/2026/11")])
+
+    async def test_sync_all_remote_counts_states(self):
+        self.store.create_task(
+            kind="upload", chat_id=1, status="done", remote_id="1", filename="a"
+        )
+        self.store.create_task(
+            kind="upload", chat_id=1, status="done", remote_id="2", filename="b"
+        )
+        await self.login()
+        status, data = await self.post("/admin/api/sync-remote")
+        self.assertEqual(status, 200)
+        self.assertEqual((data["present"], data["missing"], data["errors"]), (2, 0, 0))
+        self.panel.p115.items_override = []
+        status, data = await self.post("/admin/api/sync-remote")
+        self.assertEqual((data["present"], data["missing"]), (0, 2))
 
 
 if __name__ == "__main__":

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import datetime, timezone
 
 from ..config import Settings
 from ..db import Store
+from ..paths import month_parts, remote_join
 from ..tg.notifier import Notifier
 from .p115 import P115APIError, P115Service
 
@@ -36,21 +38,24 @@ class OfflineService:
             if not urls:
                 raise OfflineError("任务里没有链接")
             base = task["remote_dir"] or self.settings.p115_offline_dir
+            moment = self._moment(task, payload)
+            year, month = month_parts(moment, self.settings.tz)
+            target = remote_join(base, year, month)
 
             self.store.update_task(
-                task_id, status="offline_submitting", remote_path=base, error=None
+                task_id, status="offline_submitting", remote_path=target, error=None
             )
             await self.notifier.edit(
-                task, f"📥 正在提交 {len(urls)} 个链接到 115 离线下载\n<code>{base}</code>"
+                task, f"📥 正在提交 {len(urls)} 个链接到 115 离线下载\n<code>{target}</code>"
             )
-            await self.p115.add_offline(urls, base)
+            await self.p115.add_offline(urls, target)
             self.store.update_task(
-                task_id, status="done", remote_path=base, error=None
+                task_id, status="done", remote_path=target, error=None
             )
             await self.notifier.edit(
                 task,
                 f"✅ 已提交 {len(urls)} 个链接到 115 离线下载\n"
-                f"📂 <code>{base}</code>\n"
+                f"📂 <code>{target}</code>\n"
                 "115 会自行下载，完成后可在 115 的「离线下载」中查看。",
             )
         except (OfflineError, P115APIError) as exc:
@@ -62,6 +67,17 @@ class OfflineService:
         if error is not None:
             self.store.update_task(task_id, status="failed", error=error)
             await self.notifier.edit(task, f"❌ 提交失败\n<code>{error}</code>")
+
+    @staticmethod
+    def _moment(task: dict, payload: dict) -> datetime:
+        raw = payload.get("date") or task.get("created_at") or ""
+        try:
+            moment = datetime.fromisoformat(str(raw))
+        except ValueError:
+            moment = datetime.now(timezone.utc)
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=timezone.utc)
+        return moment
 
     @staticmethod
     def describe(urls: list[str]) -> str:

@@ -344,7 +344,12 @@ class P115Service:
         self._dir_ids[full_path] = dir_id
         return dir_id
 
-    def _upload_sync(self, local_path: str | Path, remote_dir: str) -> dict[str, Any]:
+    def _upload_sync(
+        self,
+        local_path: str | Path,
+        remote_dir: str,
+        filename: str | None = None,
+    ) -> dict[str, Any]:
         from p115client import check_response
 
         local = Path(local_path)
@@ -355,7 +360,10 @@ class P115Service:
         try:
             resp = check_response(
                 client.upload_file(
-                    str(local), pid=dir_id, partsize=_UPLOAD_PART_SIZE
+                    str(local),
+                    pid=dir_id,
+                    filename=filename or local.name,
+                    partsize=_UPLOAD_PART_SIZE,
                 )
             )
         except P115APIError:
@@ -407,9 +415,17 @@ class P115Service:
         except Exception as exc:
             raise P115APIError(f"115 目录操作失败: {exc}") from exc
 
-    async def upload(self, local_path: str | Path, remote_dir: str) -> dict[str, Any]:
+    async def upload(
+        self,
+        local_path: str | Path,
+        remote_dir: str,
+        *,
+        filename: str | None = None,
+    ) -> dict[str, Any]:
         try:
-            return await asyncio.to_thread(self._upload_sync, local_path, remote_dir)
+            return await asyncio.to_thread(
+                self._upload_sync, local_path, remote_dir, filename
+            )
         except P115APIError:
             raise
         except Exception as exc:
@@ -532,6 +548,23 @@ class P115Service:
             raise
         except Exception as exc:
             raise P115APIError(f"115 列目录失败: {exc}") from exc
+
+    async def file_exists(self, remote_id: str | int, remote_dir: str) -> bool:
+        """Return True when ``remote_id`` still exists in ``remote_dir``.
+
+        Used by the admin panel to notice files removed from 115 by hand.
+        """
+
+        target = str(remote_id or "").strip()
+        if not target:
+            return False
+        try:
+            listing = await self.list_dir(remote_dir)
+        except P115APIError as exc:
+            if "目录不存在" in str(exc):
+                return False
+            raise
+        return any(str(item.get("id")) == target for item in listing["items"])
 
     async def delete_fids(self, ids: Iterable[int | str]) -> dict[str, Any]:
         try:

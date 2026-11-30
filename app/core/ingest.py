@@ -62,7 +62,7 @@ class IngestService:
                 f"📦 {format_bytes(size)}",
             )
 
-            result = await self.p115.upload(local, remote_dir)
+            result = await self.p115.upload(local, remote_dir, filename=filename)
             remote_name = result.get("name") or filename
             remote_path = f"{remote_dir.rstrip('/')}/{remote_name}"
             self.store.update_task(
