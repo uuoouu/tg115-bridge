@@ -88,3 +88,48 @@ def extract_links(text: str, *, max_links: int | None = None) -> list[Link]:
 
 def joined_links(links: list[Link]) -> str:
     return "\n".join(link.url for link in links)
+
+
+_QUALITY_RE = re.compile(r"(?i)\b(2160p|4k|1080p|720p|480p)\b")
+_QUALITY_ALIASES = {"4k": "2160p"}
+
+
+def _quality_near(text: str, position: int) -> str | None:
+    window = text[max(0, position - 140) : position]
+    found = _QUALITY_RE.findall(window)
+    if not found:
+        return None
+    value = found[-1].lower()
+    return _QUALITY_ALIASES.get(value, value)
+
+
+def prefer_high_definition(
+    text: str,
+    links: list[Link],
+    preference: tuple[str, ...] = ("1080p", "2160p", "720p", "480p"),
+) -> list[Link]:
+    """When one message carries several quality variants, keep the preferred one.
+
+    Only applies when *every* link has a nearby quality tag (e.g. "4K:" /
+    "1080P:"); otherwise the original list is returned untouched.
+    """
+
+    if len(links) < 2:
+        return links
+    tagged: list[tuple[Link, str | None]] = []
+    cursor = 0
+    for link in links:
+        position = text.find(link.url, cursor)
+        if position < 0:
+            position = text.find(link.url)
+        tagged.append((link, _quality_near(text, max(0, position))))
+        if position >= 0:
+            cursor = position + len(link.url)
+    if not all(quality for _, quality in tagged):
+        return links
+    ranks = {quality: index for index, quality in enumerate(preference)}
+    best = min(
+        enumerate(tagged),
+        key=lambda item: (ranks.get(item[1][1] or "", len(preference)), item[0]),
+    )[1][0]
+    return [best]

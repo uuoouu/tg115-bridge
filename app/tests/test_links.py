@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unittest
 
-from app.links import Link, extract_links, joined_links
+from app.links import Link, extract_links, joined_links, prefer_high_definition
 
 MAGNET = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=movie"
 ED2K = "ed2k://|file|movie.mkv|734003200|0123456789ABCDEF0123456789ABCDEF|/"
@@ -57,6 +57,38 @@ class LinkTest(unittest.TestCase):
         link = Link("https", "https://x.test")
         with self.assertRaises(Exception):
             link.url = "y"  # type: ignore[misc]
+
+
+class QualityPreferenceTests(unittest.TestCase):
+    TEXT = (
+        "4K:\n"
+        "magnet:?xt=urn:btih:" + "1" * 40 + "&dn=movie-2160p\n"
+        "1080P:\n"
+        "magnet:?xt=urn:btih:" + "2" * 40 + "&dn=movie-1080p\n"
+    )
+
+    def test_default_prefers_1080p(self):
+        links = extract_links(self.TEXT)
+        chosen = prefer_high_definition(self.TEXT, links)
+        self.assertEqual(len(chosen), 1)
+        self.assertIn("2" * 40, chosen[0].url)
+
+    def test_custom_preference_can_pick_4k(self):
+        links = extract_links(self.TEXT)
+        chosen = prefer_high_definition(self.TEXT, links, ("2160p", "1080p"))
+        self.assertIn("1" * 40, chosen[0].url)
+
+    def test_untagged_links_are_all_kept(self):
+        text = (
+            "magnet:?xt=urn:btih:" + "3" * 40 + "\n"
+            "magnet:?xt=urn:btih:" + "4" * 40 + "\n"
+        )
+        links = extract_links(text)
+        self.assertEqual(prefer_high_definition(text, links), links)
+
+    def test_single_link_untouched(self):
+        links = extract_links(MAGNET)
+        self.assertEqual(prefer_high_definition(MAGNET, links), links)
 
 
 if __name__ == "__main__":

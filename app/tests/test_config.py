@@ -36,6 +36,14 @@ class ConfigTest(unittest.TestCase):
         settings = load_settings(dict(BASE, ADMIN_PASSWORD="  secret  "))
         self.assertEqual(settings.admin_password, "secret")
 
+    def test_quality_preference_default_and_override(self):
+        settings = load_settings(BASE)
+        self.assertEqual(settings.offline_quality_preference, ("1080p", "2160p", "720p", "480p"))
+        settings = load_settings(dict(BASE, OFFLINE_QUALITY_PREFERENCE=" 4K, 720p ,1080P "))
+        self.assertEqual(settings.offline_quality_preference, ("2160p", "720p", "1080p"))
+        with self.assertRaises(ConfigError):
+            load_settings(dict(BASE, OFFLINE_QUALITY_PREFERENCE="1080p,8k"))
+
     def test_open_platform_auth(self):
         env = dict(BASE, P115_AUTH="OPEN", P115_APP_ID="1234567")
         settings = load_settings(env)

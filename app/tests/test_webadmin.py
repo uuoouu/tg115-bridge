@@ -222,5 +222,167 @@ class AdminTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(self.store.get_task(task_id))
 
 
+class FakeQueue:
+    def __init__(self):
+        self.ids: list[int] = []
+
+    async def put(self, task_id: int) -> None:
+        self.ids.append(task_id)
+
+
+class FakeDownloader:
+    def __init__(self):
+        self.cancelled: list[int] = []
+
+    def cancel(self, task_id: int) -> bool:
+        self.cancelled.append(task_id)
+        return True
+
+    def is_active(self, task_id: int) -> bool:
+        return False
+
+
+class AdminTaskActionTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self._tmp = TempDir()
+        self.base = Path(self._tmp.name)
+        self.settings = load_settings(
+            {
+                **BASE_ENV,
+                "ADMIN_PASSWORD": "s3cret",
+                "STATE_DIR": str(self.base / "state"),
+                "DOWNLOAD_DIR": str(self.base / "downloads"),
+            }
+        )
+        self.downloads = self.base / "downloads"
+        self.downloads.mkdir(parents=True, exist_ok=True)
+        self.store = Store(self.base / "tasks.sqlite3")
+        self.queue = FakeQueue()
+        self.downloader = FakeDownloader()
+        self.resumed: list[dict] = []
+
+        async def resume_media(task):
+            self.resumed.append(task)
+            self.store.update_task(task["id"], status="queued")
+
+        self.panel = AdminPanel(
+            self.settings,
+            self.store,
+            FakeP115(),
+            logging.getLogger("test"),
+            downloader=self.downloader,
+            queue=self.queue,
+            resume_media=resume_media,
+        )
+        self.cookie = ""
+
+    async def asyncTearDown(self):
+        self.store.close()
+        self._tmp.cleanup()
+
+    async def login(self):
+        status, headers, _ = await self.panel.handle(
+            "POST",
+            "/admin/login",
+            {"content-type": "application/x-www-form-urlencoded"},
+            b"password=s3cret",
+        )
+        self.assertEqual(status, 303)
+        self.cookie = headers["Set-Cookie"].split(";", 1)[0]
+
+    async def post(self, target):
+        status, _, body = await self.panel.handle(
+            "POST",
+            target,
+            {"cookie": self.cookie, "x-requested-with": "tg115-admin"},
+            b"",
+        )
+        return int(status), json.loads(body) if body else {}
+
+    def make_local(self, name: str) -> Path:
+        path = self.downloads / name
+        path.write_bytes(b"payload")
+        return path
+
+    async def test_manual_upload_queues_local_file(self):
+        path = self.make_local("movie.mkv")
+        task_id = self.store.create_task(
+            kind="upload",
+            chat_id=1,
+            status="failed",
+            local_path=str(path),
+            filename="movie.mkv",
+        )
+        await self.login()
+        status, payload = await self.post(f"/admin/api/tasks/{task_id}/upload")
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(self.store.get_task(task_id)["status"], "queued")
+        self.assertEqual(self.queue.ids, [task_id])
+
+    async def test_manual_upload_requires_local_file(self):
+        task_id = self.store.create_task(
+            kind="upload", chat_id=1, status="failed", local_path="", filename="gone.mkv"
+        )
+        await self.login()
+        status, _ = await self.post(f"/admin/api/tasks/{task_id}/upload")
+        self.assertEqual(status, 400)
+
+    async def test_pause_queued_task(self):
+        task_id = self.store.create_task(kind="upload", chat_id=1, status="queued")
+        await self.login()
+        status, _ = await self.post(f"/admin/api/tasks/{task_id}/pause")
+        self.assertEqual(status, 200)
+        self.assertEqual(self.store.get_task(task_id)["status"], "paused")
+
+    async def test_pause_downloading_cancels_download(self):
+        task_id = self.store.create_task(kind="upload", chat_id=1, status="downloading")
+        await self.login()
+        status, _ = await self.post(f"/admin/api/tasks/{task_id}/pause")
+        self.assertEqual(status, 200)
+        self.assertEqual(self.downloader.cancelled, [task_id])
+
+    async def test_resume_with_local_file_requeues_upload(self):
+        path = self.make_local("movie.mkv")
+        task_id = self.store.create_task(
+            kind="upload",
+            chat_id=1,
+            status="paused",
+            local_path=str(path),
+            filename="movie.mkv",
+        )
+        await self.login()
+        status, _ = await self.post(f"/admin/api/tasks/{task_id}/resume")
+        self.assertEqual(status, 200)
+        self.assertEqual(self.store.get_task(task_id)["status"], "queued")
+        self.assertEqual(self.queue.ids, [task_id])
+        self.assertEqual(self.resumed, [])
+
+    async def test_resume_without_local_file_calls_resume_media(self):
+        task_id = self.store.create_task(
+            kind="upload", chat_id=1, status="paused", local_path="", filename="movie.mkv"
+        )
+        await self.login()
+        status, _ = await self.post(f"/admin/api/tasks/{task_id}/resume")
+        self.assertEqual(status, 200)
+        self.assertEqual([task["id"] for task in self.resumed], [task_id])
+
+    async def test_delete_task_removes_file_and_row(self):
+        path = self.make_local("movie.mkv")
+        task_id = self.store.create_task(
+            kind="upload",
+            chat_id=1,
+            status="downloading",
+            local_path=str(path),
+            filename="movie.mkv",
+        )
+        await self.login()
+        status, _ = await self.post(f"/admin/api/tasks/{task_id}/delete-task")
+        self.assertEqual(status, 200)
+        self.assertIsNone(self.store.get_task(task_id))
+        self.assertFalse(path.exists())
+        self.assertIn(task_id, self.downloader.cancelled)
+
+
 if __name__ == "__main__":
     unittest.main()

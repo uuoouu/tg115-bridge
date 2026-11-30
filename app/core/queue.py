@@ -41,7 +41,7 @@ class TaskQueue:
         if task_id in self._queued:
             return
         task = self.store.get_task(task_id)
-        if not task or task["status"] in {"done", "failed"}:
+        if not task or task["status"] in {"done", "failed", "paused"}:
             return
         self._queued.add(task_id)
         await self._queue.put(task_id)
@@ -65,7 +65,7 @@ class TaskQueue:
             try:
                 self._queued.discard(task_id)
                 task = self.store.get_task(task_id)
-                if not task or task["status"] in {"done", "failed"}:
+                if not task or task["status"] in {"done", "failed", "paused"}:
                     continue
                 self.logger.info(
                     "worker %s picked task %s (%s, %s)",

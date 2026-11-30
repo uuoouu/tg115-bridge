@@ -16,6 +16,7 @@ STATUS_LABELS = {
     "offline_submitting": "提交中",
     "done": "已完成",
     "failed": "失败",
+    "paused": "已暂停",
 }
 
 STATUS_ICONS = {
@@ -25,6 +26,7 @@ STATUS_ICONS = {
     "offline_submitting": "📥",
     "done": "✅",
     "failed": "❌",
+    "paused": "⏸️",
 }
 
 

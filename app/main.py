@@ -8,13 +8,14 @@ import signal
 import sys
 
 from .config import ConfigError, Settings, ensure_runtime_dirs, load_settings
-from .core.downloader import MediaDownloader
+from .core.downloader import DownloadJob, MediaDownloader
 from .core.ingest import IngestService
 from .core.offline import OfflineService
 from .core.p115 import P115Service
 from .core.queue import TaskQueue
 from .db import Store
 from .health import HealthServer
+from .paths import local_download_path
 from .tg.client import build_client
 from .tg.ingest_bot import IngestBot
 from .tg.notifier import Notifier
@@ -106,6 +107,24 @@ async def _run() -> None:
     services["upload"] = IngestService(settings, store, p115, notifier, LOGGER)
     services["offline"] = OfflineService(settings, store, p115, notifier, LOGGER)
 
+    async def resume_media(task: dict) -> None:
+        """Re-fetch the Telegram message and restart a paused download."""
+
+        client = clients["ingest"]
+        found = await client.get_messages(task["chat_id"], ids=task["message_id"])
+        message = found[0] if isinstance(found, list) else found
+        if message is None:
+            raise RuntimeError("原始 Telegram 消息已不存在，无法重新下载")
+        destination = local_download_path(
+            settings.download_dir,
+            message.date,
+            settings.tz,
+            message.id,
+            task["filename"] or f"message-{task['message_id']}",
+        )
+        store.update_task(task["id"], status="queued", error=None)
+        await downloader.submit(DownloadJob(task["id"], message, destination))
+
     ingest_bot = IngestBot(
         clients["ingest"], settings, store, queue, downloader, LOGGER
     )
@@ -113,7 +132,15 @@ async def _run() -> None:
     ingest_bot.register()
     offline_bot.register()
 
-    admin = AdminPanel(settings, store, p115, LOGGER)
+    admin = AdminPanel(
+        settings,
+        store,
+        p115,
+        LOGGER,
+        downloader=downloader,
+        queue=queue,
+        resume_media=resume_media,
+    )
     if admin.enabled:
         LOGGER.info("web admin enabled at /admin (port %s)", settings.health_port)
     else:

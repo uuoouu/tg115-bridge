@@ -54,11 +54,18 @@ class AdminPanel:
         store: Store,
         p115: P115Service,
         logger: logging.Logger,
+        *,
+        downloader=None,
+        queue=None,
+        resume_media=None,
     ) -> None:
         self.settings = settings
         self.store = store
         self.p115 = p115
         self.logger = logger
+        self.downloader = downloader
+        self.queue = queue
+        self.resume_media = resume_media
         password = settings.admin_password or ""
         self.enabled = bool(password)
         self._secret = hashlib.sha256(f"tg115-admin:{password}".encode()).digest()
@@ -236,6 +243,18 @@ class AdminPanel:
             "updated_at": row.get("updated_at") or "",
         }
 
+    def _local_ready(self, task: dict) -> bool:
+        raw = task.get("local_path") or ""
+        if not raw:
+            return False
+        path = Path(raw)
+        if not self._inside_download_dir(path):
+            return False
+        try:
+            return path.is_file() and path.stat().st_size > 0
+        except OSError:
+            return False
+
     async def _task_action(
         self, path: str, body: bytes
     ) -> tuple[int, dict[str, str], bytes]:
@@ -287,6 +306,90 @@ class AdminPanel:
                 return self._json(HTTPStatus.BAD_GATEWAY, {"ok": False, "error": str(exc)})
             self.store.update_task(task_id, remote_id="")
             self.logger.info("admin deleted 115 file %s from task %s", remote_id, task_id)
+            return self._json(HTTPStatus.OK, {"ok": True})
+
+        if action == "upload":
+            if task.get("kind") != "upload":
+                return self._json(
+                    HTTPStatus.BAD_REQUEST, {"ok": False, "error": "只有文件任务可以上传"}
+                )
+            if not self._local_ready(task):
+                return self._json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"ok": False, "error": "本地暂存文件不存在或已被删除"},
+                )
+            if self.queue is None:
+                return self._json(
+                    HTTPStatus.SERVICE_UNAVAILABLE, {"ok": False, "error": "上传队列未就绪"}
+                )
+            self.store.update_task(task_id, status="queued", error=None)
+            await self.queue.put(task_id)
+            self.logger.info("admin queued manual upload for task %s", task_id)
+            return self._json(HTTPStatus.OK, {"ok": True})
+
+        if action == "pause":
+            if task.get("status") not in {"queued", "downloading"}:
+                return self._json(
+                    HTTPStatus.CONFLICT,
+                    {"ok": False, "error": "只有排队中或下载中的任务可以暂停"},
+                )
+            if task.get("status") == "downloading" and self.downloader is not None:
+                self.downloader.cancel(task_id)
+            self.store.update_task(task_id, status="paused")
+            self.logger.info("admin paused task %s", task_id)
+            return self._json(HTTPStatus.OK, {"ok": True})
+
+        if action == "resume":
+            if task.get("status") != "paused":
+                return self._json(
+                    HTTPStatus.CONFLICT, {"ok": False, "error": "只有已暂停的任务可以继续"}
+                )
+            if self.downloader is not None and self.downloader.is_active(task_id):
+                return self._json(
+                    HTTPStatus.CONFLICT,
+                    {"ok": False, "error": "下载正在停止，请 1-2 秒后再点继续"},
+                )
+            if task.get("kind") == "offline" or self._local_ready(task):
+                if self.queue is None:
+                    return self._json(
+                        HTTPStatus.SERVICE_UNAVAILABLE,
+                        {"ok": False, "error": "队列未就绪"},
+                    )
+                self.store.update_task(task_id, status="queued", error=None)
+                await self.queue.put(task_id)
+            else:
+                if self.resume_media is None:
+                    return self._json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"ok": False, "error": "无法重新下载：缺少 Telegram 消息上下文"},
+                    )
+                try:
+                    await self.resume_media(task)
+                except Exception as exc:
+                    self.logger.warning("resume of task %s failed: %s", task_id, exc)
+                    return self._json(
+                        HTTPStatus.BAD_GATEWAY,
+                        {"ok": False, "error": f"重新下载失败: {exc}"},
+                    )
+            self.logger.info("admin resumed task %s", task_id)
+            return self._json(HTTPStatus.OK, {"ok": True})
+
+        if action == "delete-task":
+            if self.downloader is not None:
+                self.downloader.cancel(task_id)
+            local = Path(task.get("local_path") or "")
+            if task.get("local_path") and self._inside_download_dir(local):
+                try:
+                    local.unlink()
+                except FileNotFoundError:
+                    pass
+                except OSError as exc:
+                    return self._json(
+                        HTTPStatus.INTERNAL_SERVER_ERROR,
+                        {"ok": False, "error": f"删除本地文件失败: {exc}"},
+                    )
+            self.store.delete_task(task_id)
+            self.logger.info("admin deleted task %s", task_id)
             return self._json(HTTPStatus.OK, {"ok": True})
 
         return self._json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "未知操作"})
@@ -419,6 +522,7 @@ td.mono,.mono{font-family:ui-monospace,Consolas,monospace;font-size:12px;color:#
 .status{display:inline-block;padding:2px 8px;border-radius:99px;font-size:12px;background:#243044;color:#bcd0ee}
 .status.done{background:#12351f;color:#86efac}.status.failed{background:#3d1717;color:#fca5a5}
 .status.queued,.status.downloading,.status.uploading,.status.offline_submitting{background:#3a2f10;color:#fcd34d}
+.status.paused{background:#2b2f3a;color:#cbd5e1}
 .err{color:#f87171;font-size:12px}
 .muted{color:#7f8ca1;font-size:12px}
 .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
@@ -468,7 +572,7 @@ async function api(url, opts={}){
  if(!r.ok||data.ok===false){throw new Error(data.error||('HTTP '+r.status));}
  return data;
 }
-const STATUS={queued:'排队中',downloading:'下载中',uploading:'上传中',offline_submitting:'提交中',done:'已完成',failed:'失败'};
+const STATUS={queued:'排队中',downloading:'下载中',uploading:'上传中',offline_submitting:'提交中',done:'已完成',failed:'失败',paused:'已暂停'};
 async function loadTasks(){
  try{
   const data=await api('/admin/api/tasks');
@@ -481,9 +585,13 @@ async function loadTasks(){
    const remote=t.remote_path||t.remote_dir||'';
    const delLocal=t.status==='done'||t.status==='failed'?`<button class="danger" onclick="delLocal(${t.id})">删本地</button>`:'';
    const delRemote=t.remote_id?`<button class="danger" onclick="delRemote(${t.id})">删115</button>`:'';
+   const uploadBtn=(t.kind==='upload'&&t.local_exists&&t.status==='failed')?`<button class="primary" onclick="uploadTask(${t.id})">上传115</button>`:'';
+   const pauseBtn=(t.status==='queued'||t.status==='downloading')?`<button onclick="pauseTask(${t.id})">暂停</button>`:'';
+   const resumeBtn=t.status==='paused'?`<button class="primary" onclick="resumeTask(${t.id})">继续</button>`:'';
+   const deleteBtn=(t.status==='queued'||t.status==='downloading'||t.status==='paused')?`<button class="danger" onclick="deleteTask(${t.id})">删除</button>`:'';
    return `<tr><td>${t.id}</td><td><div>${esc(t.filename)}</div><div class="muted">${esc(t.kind)}</div>${err}</td>
    <td><span class="status ${cls}">${esc(STATUS[t.status]||t.status)}</span></td><td>${fmtBytes(t.size||t.local_size)}</td>
-   <td class="mono">${esc(remote)}</td><td>${local}</td><td class="row">${delLocal}${delRemote}</td></tr>`;
+   <td class="mono">${esc(remote)}</td><td>${local}</td><td class="row">${uploadBtn}${pauseBtn}${resumeBtn}${delLocal}${delRemote}${deleteBtn}</td></tr>`;
   }).join('');
  }catch(e){toast(e.message,true);}
 }
@@ -495,6 +603,24 @@ async function delLocal(id){
 async function delRemote(id){
  if(!confirm('从 115 网盘删除任务 #'+id+' 对应的文件？此操作不可恢复。')) return;
  try{await api('/admin/api/tasks/'+id+'/delete-remote',{method:'POST'});toast('已删除 115 文件');loadTasks();}
+ catch(e){toast(e.message,true);}
+}
+async function uploadTask(id){
+ if(!confirm('把任务 #'+id+' 的本地文件重新上传到 115？')) return;
+ try{await api('/admin/api/tasks/'+id+'/upload',{method:'POST'});toast('已加入上传队列');loadTasks();}
+ catch(e){toast(e.message,true);}
+}
+async function pauseTask(id){
+ try{await api('/admin/api/tasks/'+id+'/pause',{method:'POST'});toast('已暂停');loadTasks();}
+ catch(e){toast(e.message,true);}
+}
+async function resumeTask(id){
+ try{await api('/admin/api/tasks/'+id+'/resume',{method:'POST'});toast('已继续');loadTasks();}
+ catch(e){toast(e.message,true);}
+}
+async function deleteTask(id){
+ if(!confirm('删除任务 #'+id+'？正在下载的任务会停止，本地暂存文件会一并删除。')) return;
+ try{await api('/admin/api/tasks/'+id+'/delete-task',{method:'POST'});toast('已删除任务');loadTasks();}
  catch(e){toast(e.message,true);}
 }
 function setPath(p){$('dirPath').value=p;browse();}

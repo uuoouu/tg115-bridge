@@ -9,7 +9,7 @@ from telethon import events
 
 from ..config import Settings
 from ..db import Store
-from ..links import extract_links
+from ..links import extract_links, prefer_high_definition
 from . import ui
 from .base import BaseBot
 
@@ -44,7 +44,11 @@ class OfflineBot(BaseBot):
         if not await self.guard(event):
             return
         text = event.raw_text or ""
-        links = extract_links(text, max_links=self.settings.max_offline_urls + 1)
+        links = extract_links(text)
+        original_count = len(links)
+        links = prefer_high_definition(
+            text, links, self.settings.offline_quality_preference
+        )
         if not links:
             await self.reply(
                 event,
@@ -62,6 +66,11 @@ class OfflineBot(BaseBot):
             return
 
         urls = [link.url for link in links]
+        selected_note = (
+            f"🎚 已从 {original_count} 个画质链接中自动选择高清版本\\n"
+            if original_count > len(links)
+            else ""
+        )
         directory = self.effective_dir(event.chat_id)
         task_id = self.store.create_task(
             kind="offline",
@@ -77,6 +86,7 @@ class OfflineBot(BaseBot):
             sent = await event.reply(
                 "📥 已收到提交请求\\n"
                 f"🔗 {len(urls)} 个链接\\n"
+                f"{selected_note}"
                 f"🎯 <code>{ui.esc(directory)}</code>\\n"
                 "提交到 115 离线下载中…",
                 parse_mode="html",

@@ -94,6 +94,24 @@ class QueueTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0.1)
         self.assertFalse(called)
 
+    async def test_paused_tasks_are_skipped(self):
+        task_id = self._task()
+        self.store.update_task(task_id, status="paused")
+        called = False
+
+        async def dispatcher(task):
+            nonlocal called
+            called = True
+
+        self.queue = TaskQueue(
+            self.store, dispatcher, workers=1, logger=logging.getLogger("test")
+        )
+        self.queue.start()
+        await self.queue.put(task_id)
+        await asyncio.sleep(0.1)
+        self.assertFalse(called)
+        self.assertEqual(self.store.get_task(task_id)["status"], "paused")
+
     async def test_pending(self):
         async def dispatcher(task):
             await asyncio.sleep(0.05)

@@ -30,6 +30,17 @@ class FakeMessage:
         return str(path)
 
 
+class SlowMessage:
+    def __init__(self):
+        self.started = asyncio.Event()
+
+    async def download_media(self, file=None, progress_callback=None):
+        Path(file).parent.mkdir(parents=True, exist_ok=True)
+        Path(file).write_bytes(b"partial")
+        self.started.set()
+        await asyncio.Event().wait()
+
+
 class DownloaderTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self._tmp = TempDir()
@@ -117,6 +128,25 @@ class DownloaderTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(task["status"], "failed")
         self.assertIn("下载失败", task["error"])
         self.assertFalse((self.root / "x.mp4").exists())
+
+    async def test_pause_cancels_download_and_removes_partial(self):
+        task_id = self._task()
+        downloader = self._make()
+        message = SlowMessage()
+        dest = self.root / "dl" / "paused.mp4"
+        await downloader.submit(DownloadJob(task_id, message, dest))
+        await asyncio.wait_for(message.started.wait(), timeout=3)
+        self.assertEqual(self.store.get_task(task_id)["status"], "downloading")
+
+        self.store.update_task(task_id, status="paused")
+        self.assertTrue(downloader.cancel(task_id))
+        await self._wait_for(lambda: not downloader.is_active(task_id))
+
+        task = self.store.get_task(task_id)
+        self.assertEqual(task["status"], "paused")
+        self.assertEqual(task["local_path"], "")
+        self.assertFalse(dest.exists())
+        self.assertEqual(self.failures, [])
 
 
 if __name__ == "__main__":

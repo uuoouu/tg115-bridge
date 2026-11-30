@@ -107,6 +107,12 @@ class Settings:
     health_port: int
     log_level: str
     admin_password: str = ""
+    offline_quality_preference: tuple[str, ...] = (
+        "1080p",
+        "2160p",
+        "720p",
+        "480p",
+    )
     session_ping_interval: int = 0
 
 
@@ -175,6 +181,26 @@ def _parse_user_ids(raw: str | None) -> frozenset[int]:
                     f"TG_ALLOWED_USER_IDS contains a non-numeric id: {part!r}"
                 ) from exc
     return frozenset(ids)
+
+
+def _parse_quality_preference(raw: str | None) -> tuple[str, ...]:
+    default = ("1080p", "2160p", "720p", "480p")
+    if not raw:
+        return default
+    normalized: list[str] = []
+    for chunk in raw.replace(";", ",").split(","):
+        token = chunk.strip().lower()
+        if not token:
+            continue
+        if token == "4k":
+            token = "2160p"
+        if token not in {"1080p", "2160p", "720p", "480p"}:
+            raise ConfigError(
+                "OFFLINE_QUALITY_PREFERENCE supports 1080p, 2160p/4k, 720p, 480p"
+            )
+        if token not in normalized:
+            normalized.append(token)
+    return tuple(normalized) or default
 
 
 def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
@@ -266,6 +292,9 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
     )
 
     admin_password = _get(env, "ADMIN_PASSWORD", default="") or ""
+    quality_preference = _parse_quality_preference(
+        _get(env, "OFFLINE_QUALITY_PREFERENCE")
+    )
 
     log_level = (_get(env, "LOG_LEVEL", default="INFO") or "INFO").upper()
     if log_level not in {"DEBUG", "INFO", "WARNING", "ERROR"}:
@@ -298,6 +327,7 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         health_port=health_port,
         log_level=log_level,
         admin_password=admin_password,
+        offline_quality_preference=quality_preference,
         session_ping_interval=ping_interval,
     )
 
