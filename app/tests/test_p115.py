@@ -102,5 +102,59 @@ class ReadyTest(unittest.TestCase):
         self.assertIn("555", service.describe())
 
 
+class NormalizeItemTest(unittest.TestCase):
+    def test_open_file(self):
+        item = P115Service._normalize_item(
+            {"fid": 7, "fn": "a.mkv", "fs": 1024, "fc": "1"}
+        )
+        self.assertEqual(
+            item, {"id": 7, "name": "a.mkv", "is_dir": False, "size": 1024}
+        )
+
+    def test_open_directory(self):
+        item = P115Service._normalize_item({"fid": 8, "fn": "电影", "fc": "0"})
+        self.assertTrue(item["is_dir"])
+        self.assertEqual(item["name"], "电影")
+
+    def test_cookie_directory(self):
+        item = P115Service._normalize_item({"fid": 9, "n": "电视", "fc": 0, "s": 0})
+        self.assertTrue(item["is_dir"])
+        self.assertEqual(item["name"], "电视")
+
+    def test_cookie_file(self):
+        item = P115Service._normalize_item({"cid": 10, "n": "b.mp4", "s": 5})
+        self.assertEqual(item["id"], 10)
+        self.assertFalse(item["is_dir"])
+
+    def test_items_from_response_shapes(self):
+        self.assertEqual(
+            [
+                item["name"]
+                for item in P115Service._items_from_response(
+                    [{"fid": 1, "fn": "x"}]
+                )
+            ],
+            ["x"],
+        )
+        self.assertEqual(
+            [
+                item["name"]
+                for item in P115Service._items_from_response(
+                    {"data": {"items": [{"fid": 2, "fn": "y"}]}}
+                )
+            ],
+            ["y"],
+        )
+        self.assertEqual(
+            [
+                item["name"]
+                for item in P115Service._items_from_response(
+                    {"data": {"files": [{"fid": 3, "n": "z"}]}}
+                )
+            ],
+            ["z"],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

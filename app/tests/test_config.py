@@ -30,6 +30,11 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(settings.p115_auth, "cookie")
         self.assertIsNone(settings.p115_app_id)
         self.assertEqual(settings.p115_token_file, settings.state_dir / "p115-token.json")
+        self.assertEqual(settings.admin_password, "")
+
+    def test_admin_password(self):
+        settings = load_settings(dict(BASE, ADMIN_PASSWORD="  secret  "))
+        self.assertEqual(settings.admin_password, "secret")
 
     def test_open_platform_auth(self):
         env = dict(BASE, P115_AUTH="OPEN", P115_APP_ID="1234567")

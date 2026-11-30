@@ -106,6 +106,7 @@ class Settings:
     max_offline_urls: int
     health_port: int
     log_level: str
+    admin_password: str = ""
     session_ping_interval: int = 0
 
 
@@ -264,6 +265,8 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         _get_int(env, "SESSION_PING_INTERVAL", default=0, minimum=0, maximum=86400) or 0
     )
 
+    admin_password = _get(env, "ADMIN_PASSWORD", default="") or ""
+
     log_level = (_get(env, "LOG_LEVEL", default="INFO") or "INFO").upper()
     if log_level not in {"DEBUG", "INFO", "WARNING", "ERROR"}:
         raise ConfigError("LOG_LEVEL must be DEBUG, INFO, WARNING or ERROR")
@@ -294,6 +297,7 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         max_offline_urls=max_offline_urls,
         health_port=health_port,
         log_level=log_level,
+        admin_password=admin_password,
         session_ping_interval=ping_interval,
     )
 

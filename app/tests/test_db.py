@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 import unittest
 from pathlib import Path
 
@@ -76,6 +77,70 @@ class StoreTest(unittest.TestCase):
         self._task(status="failed")
         unfinished = self.store.unfinished_tasks()
         self.assertEqual([item["id"] for item in unfinished], [queued["id"]])
+
+    def test_delete_task(self):
+        task = self._task()
+        self.assertTrue(self.store.delete_task(task["id"]))
+        self.assertIsNone(self.store.get_task(task["id"]))
+        self.assertFalse(self.store.delete_task(task["id"]))
+
+    def test_remote_id_defaults_and_updates(self):
+        task = self._task()
+        self.assertEqual(task["remote_id"], "")
+        self.store.update_task(task["id"], remote_id="12345")
+        self.assertEqual(self.store.get_task(task["id"])["remote_id"], "12345")
+
+
+class MigrationTest(unittest.TestCase):
+    """Databases created before the remote_id column keep working."""
+
+    def test_adds_remote_id_column(self):
+        tmp = TempDir()
+        try:
+            path = Path(tmp.name) / "old.sqlite3"
+            conn = sqlite3.connect(path)
+            conn.execute(
+                """
+                CREATE TABLE tasks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    kind TEXT NOT NULL,
+                    bot TEXT NOT NULL DEFAULT 'ingest',
+                    chat_id INTEGER NOT NULL,
+                    user_id INTEGER,
+                    message_id INTEGER,
+                    status_message_id INTEGER,
+                    status TEXT NOT NULL,
+                    filename TEXT NOT NULL DEFAULT '',
+                    local_path TEXT NOT NULL DEFAULT '',
+                    remote_dir TEXT NOT NULL DEFAULT '',
+                    remote_path TEXT NOT NULL DEFAULT '',
+                    size INTEGER NOT NULL DEFAULT 0,
+                    expected_size INTEGER,
+                    payload TEXT NOT NULL DEFAULT '',
+                    error TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    finished_at TEXT
+                )
+                """
+            )
+            conn.execute(
+                "INSERT INTO tasks (kind, chat_id, status, created_at, updated_at) "
+                "VALUES ('upload', 1, 'done', 'now', 'now')"
+            )
+            conn.commit()
+            conn.close()
+
+            store = Store(path)
+            try:
+                task = store.list_tasks(limit=1)[0]
+                self.assertEqual(task["remote_id"], "")
+                store.update_task(task["id"], remote_id="99")
+                self.assertEqual(store.get_task(task["id"])["remote_id"], "99")
+            finally:
+                store.close()
+        finally:
+            tmp.cleanup()
 
 
 if __name__ == "__main__":

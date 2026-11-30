@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     local_path        TEXT    NOT NULL DEFAULT '',
     remote_dir        TEXT    NOT NULL DEFAULT '',
     remote_path       TEXT    NOT NULL DEFAULT '',
+    remote_id         TEXT    NOT NULL DEFAULT '',
     size              INTEGER NOT NULL DEFAULT 0,
     expected_size     INTEGER,
     payload           TEXT    NOT NULL DEFAULT '',
@@ -54,6 +55,7 @@ EDITABLE_FIELDS = frozenset(
         "local_path",
         "remote_dir",
         "remote_path",
+        "remote_id",
         "size",
         "expected_size",
         "payload",
@@ -85,6 +87,13 @@ class Store:
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA synchronous=NORMAL")
         self._conn.executescript(SCHEMA)
+        columns = {
+            row["name"] for row in self._conn.execute("PRAGMA table_info(tasks)")
+        }
+        if "remote_id" not in columns:
+            self._conn.execute(
+                "ALTER TABLE tasks ADD COLUMN remote_id TEXT NOT NULL DEFAULT ''"
+            )
 
     def close(self) -> None:
         self._conn.close()
@@ -104,6 +113,7 @@ class Store:
         local_path: str = "",
         remote_dir: str = "",
         remote_path: str = "",
+        remote_id: str = "",
         size: int = 0,
         expected_size: int | None = None,
         payload: str = "",
@@ -115,9 +125,9 @@ class Store:
             """
             INSERT INTO tasks (
                 kind, bot, chat_id, user_id, message_id, status_message_id, status,
-                filename, local_path, remote_dir, remote_path, size,
+                filename, local_path, remote_dir, remote_path, remote_id, size,
                 expected_size, payload, error, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 kind,
@@ -131,6 +141,7 @@ class Store:
                 local_path,
                 remote_dir,
                 remote_path,
+                remote_id,
                 size,
                 expected_size,
                 payload,
@@ -161,6 +172,10 @@ class Store:
         self._conn.execute(
             f"UPDATE tasks SET {assignments} WHERE id = ?", values
         )
+
+    def delete_task(self, task_id: int) -> bool:
+        cursor = self._conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+        return cursor.rowcount > 0
 
     def list_tasks(
         self,

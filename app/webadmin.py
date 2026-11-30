@@ -1,0 +1,527 @@
+"""A small self-contained web admin panel for the bridge.
+
+The panel is served by :class:`app.health.HealthServer` on the same port as the
+health endpoint so no extra service is needed.  Access is protected by a single
+password (``ADMIN_PASSWORD``); an empty password disables the panel entirely.
+
+It can:
+
+* list recent Telegram tasks and their download/upload state;
+* delete the local staged copy of a finished task;
+* browse a 115 directory and delete files/folders from it.
+
+Only the Python standard library is used.  Every mutating request needs the
+``X-Requested-With: tg115-admin`` header, which the bundled page sends itself.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import hmac
+import json
+import logging
+import time
+from http import HTTPStatus
+from pathlib import Path
+from urllib.parse import parse_qs, quote, unquote, urlsplit
+
+from .config import Settings
+from .core.p115 import P115APIError, P115Service
+from .db import FINISHED_STATUSES, Store
+from .paths import format_bytes, normalize_remote_dir
+
+COOKIE_NAME = "tg115_admin"
+COOKIE_MAX_AGE = 7 * 24 * 3600
+BODY_LIMIT = 64 * 1024
+CSRF_HEADER = "x-requested-with"
+CSRF_VALUE = "tg115-admin"
+JSON_TYPE = "application/json; charset=utf-8"
+HTML_TYPE = "text/html; charset=utf-8"
+
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "X-Frame-Options": "DENY",
+}
+
+
+class AdminPanel:
+    def __init__(
+        self,
+        settings: Settings,
+        store: Store,
+        p115: P115Service,
+        logger: logging.Logger,
+    ) -> None:
+        self.settings = settings
+        self.store = store
+        self.p115 = p115
+        self.logger = logger
+        password = settings.admin_password or ""
+        self.enabled = bool(password)
+        self._secret = hashlib.sha256(f"tg115-admin:{password}".encode()).digest()
+
+    # ------------------------------------------------------------- helpers
+    def _sign(self, stamp: str) -> str:
+        return hmac.new(self._secret, stamp.encode(), hashlib.sha256).hexdigest()
+
+    def _token(self) -> str:
+        stamp = str(int(time.time()))
+        return f"{stamp}.{self._sign(stamp)}"
+
+    def _cookie_value(self, headers: dict[str, str]) -> str:
+        raw = headers.get("cookie") or ""
+        for chunk in raw.split(";"):
+            name, _, value = chunk.strip().partition("=")
+            if name == COOKIE_NAME:
+                return value
+        return ""
+
+    def _authenticated(self, headers: dict[str, str]) -> bool:
+        raw = self._cookie_value(headers)
+        stamp, _, signature = raw.partition(".")
+        if not stamp.isdigit() or not signature:
+            return False
+        if abs(time.time() - int(stamp)) > COOKIE_MAX_AGE:
+            return False
+        return hmac.compare_digest(signature, self._sign(stamp))
+
+    @staticmethod
+    def _json(status: int, payload: dict) -> tuple[int, dict[str, str], bytes]:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        headers = {
+            "Content-Type": JSON_TYPE,
+            "Cache-Control": "no-store",
+            "Content-Length": str(len(body)),
+            **SECURITY_HEADERS,
+        }
+        return status, headers, body
+
+    @staticmethod
+    def _html(status: int, body: str) -> tuple[int, dict[str, str], bytes]:
+        data = body.encode("utf-8")
+        headers = {
+            "Content-Type": HTML_TYPE,
+            "Cache-Control": "no-store",
+            "Content-Security-Policy": (
+                "default-src 'none'; style-src 'unsafe-inline'; "
+                "script-src 'unsafe-inline'; connect-src 'self'; "
+                "img-src 'self'; form-action 'self'; base-uri 'none'; "
+                "frame-ancestors 'none'"
+            ),
+            **SECURITY_HEADERS,
+        }
+        return status, headers, data
+
+    @staticmethod
+    def _redirect(location: str, cookie: str | None = None) -> tuple[int, dict[str, str], bytes]:
+        headers = {
+            "Location": location,
+            "Content-Length": "0",
+            "Cache-Control": "no-store",
+            **SECURITY_HEADERS,
+        }
+        if cookie is not None:
+            headers["Set-Cookie"] = cookie
+        return HTTPStatus.SEE_OTHER, headers, b""
+
+    # -------------------------------------------------------------- routing
+    async def handle(
+        self,
+        method: str,
+        target: str,
+        headers: dict[str, str],
+        body: bytes,
+    ) -> tuple[int, dict[str, str], bytes]:
+        if not self.enabled:
+            return self._html(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                _message_page(
+                    "网页后台未启用",
+                    "在 .env 中设置 ADMIN_PASSWORD 后重新部署，"
+                    "然后访问 /admin 登录。",
+                ),
+            )
+
+        parsed = urlsplit(target)
+        path = unquote(parsed.path)
+        query = parse_qs(parsed.query)
+        headers = {name.lower(): value for name, value in headers.items()}
+
+        if path == "/admin/login":
+            if method == "POST":
+                return await self._login(headers, body)
+            if self._authenticated(headers):
+                return self._redirect("/admin")
+            return self._html(HTTPStatus.OK, _login_page(""))
+
+        if path == "/admin/logout" and method == "POST":
+            cookie = f"{COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
+            return self._redirect("/admin/login", cookie)
+
+        if not self._authenticated(headers):
+            if path.startswith("/admin/api/"):
+                return self._json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "请先登录"})
+            return self._redirect("/admin/login")
+
+        if method == "POST" and headers.get(CSRF_HEADER, "").lower() != CSRF_VALUE:
+            return self._json(
+                HTTPStatus.FORBIDDEN,
+                {"ok": False, "error": "缺少请求校验头，请通过网页操作"},
+            )
+
+        if path in ("/admin", "/admin/"):
+            return self._html(HTTPStatus.OK, _panel_page())
+        if path == "/admin/api/tasks" and method == "GET":
+            return self._tasks()
+        if path == "/admin/api/fs" and method == "GET":
+            return await self._fs_list(query)
+        if path == "/admin/api/fs/delete" and method == "POST":
+            return await self._fs_delete(body)
+        if path.startswith("/admin/api/tasks/") and method == "POST":
+            return await self._task_action(path, body)
+        return self._json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "接口不存在"})
+
+    # ------------------------------------------------------------- handlers
+    async def _login(
+        self, headers: dict[str, str], body: bytes
+    ) -> tuple[int, dict[str, str], bytes]:
+        form = parse_qs(body.decode("utf-8", "replace"))
+        given = (form.get("password") or [""])[0]
+        if not hmac.compare_digest(
+            hashlib.sha256(given.encode()).digest(),
+            hashlib.sha256((self.settings.admin_password or "").encode()).digest(),
+        ):
+            await asyncio.sleep(0.4)
+            self.logger.warning("admin login failed from %s", headers.get("x-forwarded-for", "?"))
+            return self._html(HTTPStatus.UNAUTHORIZED, _login_page("密码不正确"))
+        cookie = (
+            f"{COOKIE_NAME}={self._token()}; Path=/; HttpOnly; SameSite=Lax; "
+            f"Max-Age={COOKIE_MAX_AGE}"
+        )
+        return self._redirect("/admin", cookie)
+
+    def _tasks(self) -> tuple[int, dict[str, str], bytes]:
+        rows = self.store.list_tasks(limit=200)
+        counts = self.store.counts_by_status()
+        items = [self._task_view(row) for row in rows]
+        return self._json(HTTPStatus.OK, {"ok": True, "tasks": items, "counts": counts})
+
+    def _task_view(self, row: dict) -> dict:
+        local = Path(row.get("local_path") or "")
+        exists = bool(row.get("local_path")) and local.is_file()
+        local_size = 0
+        if exists:
+            try:
+                local_size = local.stat().st_size
+            except OSError:
+                exists = False
+        return {
+            "id": row["id"],
+            "kind": row.get("kind"),
+            "bot": row.get("bot"),
+            "status": row.get("status"),
+            "filename": row.get("filename") or "",
+            "size": int(row.get("size") or 0),
+            "local_path": row.get("local_path") or "",
+            "local_exists": exists,
+            "local_size": local_size,
+            "remote_dir": row.get("remote_dir") or "",
+            "remote_path": row.get("remote_path") or "",
+            "remote_id": row.get("remote_id") or "",
+            "error": row.get("error") or "",
+            "created_at": row.get("created_at") or "",
+            "updated_at": row.get("updated_at") or "",
+        }
+
+    async def _task_action(
+        self, path: str, body: bytes
+    ) -> tuple[int, dict[str, str], bytes]:
+        parts = [part for part in path.split("/") if part]
+        # admin/api/tasks/<id>/<action>
+        if len(parts) != 5:
+            return self._json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "接口不存在"})
+        try:
+            task_id = int(parts[3])
+        except ValueError:
+            return self._json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "任务 id 无效"})
+        action = parts[4]
+        task = self.store.get_task(task_id)
+        if task is None:
+            return self._json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "任务不存在"})
+
+        if action == "delete-local":
+            if task.get("status") not in FINISHED_STATUSES:
+                return self._json(
+                    HTTPStatus.CONFLICT, {"ok": False, "error": "任务仍在进行中，不能删除"}
+                )
+            removed = False
+            local = Path(task.get("local_path") or "")
+            if task.get("local_path") and self._inside_download_dir(local):
+                try:
+                    local.unlink()
+                    removed = True
+                except FileNotFoundError:
+                    pass
+                except OSError as exc:
+                    return self._json(
+                        HTTPStatus.INTERNAL_SERVER_ERROR,
+                        {"ok": False, "error": f"删除本地文件失败: {exc}"},
+                    )
+            self.store.delete_task(task_id)
+            self.logger.info("admin deleted local task %s (file removed=%s)", task_id, removed)
+            return self._json(HTTPStatus.OK, {"ok": True, "removed": removed})
+
+        if action == "delete-remote":
+            remote_id = (task.get("remote_id") or "").strip()
+            if not remote_id:
+                return self._json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"ok": False, "error": "该任务没有记录 115 文件 id（旧任务），请到文件浏览里删除"},
+                )
+            try:
+                await self.p115.delete_fids([remote_id])
+            except P115APIError as exc:
+                return self._json(HTTPStatus.BAD_GATEWAY, {"ok": False, "error": str(exc)})
+            self.store.update_task(task_id, remote_id="")
+            self.logger.info("admin deleted 115 file %s from task %s", remote_id, task_id)
+            return self._json(HTTPStatus.OK, {"ok": True})
+
+        return self._json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "未知操作"})
+
+    async def _fs_list(self, query: dict) -> tuple[int, dict[str, str], bytes]:
+        raw = (query.get("path") or ["/"])[0]
+        try:
+            path = normalize_remote_dir(raw)
+        except ValueError as exc:
+            return self._json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+        try:
+            result = await self.p115.list_dir(path)
+        except P115APIError as exc:
+            return self._json(HTTPStatus.BAD_GATEWAY, {"ok": False, "error": str(exc)})
+
+        parent = "/"
+        if path != "/":
+            parent = path.rsplit("/", 1)[0] or "/"
+        items = [
+            {
+                **item,
+                "size_text": format_bytes(item["size"]) if not item["is_dir"] else "",
+                "url": quote(path.rstrip("/") + "/" + item["name"]),
+            }
+            for item in result["items"]
+        ]
+        items.sort(key=lambda item: (not item["is_dir"], item["name"].lower()))
+        return self._json(
+            HTTPStatus.OK,
+            {"ok": True, "path": path, "parent": parent, "items": items},
+        )
+
+    async def _fs_delete(self, body: bytes) -> tuple[int, dict[str, str], bytes]:
+        try:
+            data = json.loads(body.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return self._json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "请求格式错误"})
+        ids = data.get("ids") if isinstance(data, dict) else None
+        if not isinstance(ids, list) or not ids:
+            return self._json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "没有选择文件"})
+        try:
+            await self.p115.delete_fids(ids)
+        except (P115APIError, ValueError) as exc:
+            return self._json(HTTPStatus.BAD_GATEWAY, {"ok": False, "error": str(exc)})
+        self.logger.info("admin deleted %s 115 items", len(ids))
+        return self._json(HTTPStatus.OK, {"ok": True})
+
+    def _inside_download_dir(self, path: Path) -> bool:
+        try:
+            return path.resolve().is_relative_to(self.settings.download_dir.resolve())
+        except (OSError, ValueError):
+            return False
+
+
+# --------------------------------------------------------------------- pages
+def _login_page(error: str) -> str:
+    notice = f'<p class="err">{_escape(error)}</p>' if error else ""
+    return f"""<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>登录 · TG115 后台</title>
+<style>
+:root{{color-scheme:dark}}
+body{{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:#12151c;color:#e6e9ef;
+margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center}}
+form{{background:#1b2029;padding:28px;border-radius:14px;width:320px;border:1px solid #2a3140}}
+h1{{font-size:30px;margin:0 0 6px}}
+p{{color:#93a0b5;font-size:14px;margin:0 0 18px}}
+input{{width:100%;box-sizing:border-box;padding:11px 12px;border-radius:8px;border:1px solid #333c4d;
+background:#11151d;color:#fff;font-size:15px;margin-bottom:14px}}
+button{{width:100%;padding:11px;border:0;border-radius:8px;background:#3b82f6;color:#fff;font-size:15px;cursor:pointer}}
+button:hover{{background:#2f6fd8}}
+.err{{color:#f87171;margin:0 0 12px;font-size:14px}}
+</style></head><body>
+<form method="post" action="/admin/login">
+<h1>TG115 后台</h1>
+<p>请输入 ADMIN_PASSWORD</p>
+{notice}
+<input type="password" name="password" autofocus autocomplete="current-password" placeholder="密码">
+<button type="submit">登录</button>
+</form></body></html>"""
+
+
+def _message_page(title: str, text: str) -> str:
+    return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<title>{_escape(title)}</title>
+<style>body{{font-family:system-ui,sans-serif;background:#12151c;color:#e6e9ef;
+display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0}}
+div{{max-width:520px;padding:28px;background:#1b2029;border:1px solid #2a3140;border-radius:14px}}
+h1{{font-size:22px;margin:0 0 10px}}p{{color:#93a0b5;line-height:1.7;margin:0}}</style></head>
+<body><div><h1>{_escape(title)}</h1><p>{_escape(text)}</p></div></body></html>"""
+
+
+def _escape(value: str) -> str:
+    return (
+        str(value)
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace('"', "&quot;")
+        .replace("'", "&#39;")
+    )
+
+
+def _panel_page() -> str:
+    return """<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TG115 后台</title>
+<style>
+:root{{color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:#12151c;color:#e6e9ef;font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+header{display:flex;align-items:center;justify-content:space-between;padding:14px 22px;
+background:#171b23;border-bottom:1px solid #262d3a;position:sticky;top:0;z-index:5}
+h1{font-size:18px;margin:0;font-weight:600}
+h2{font-size:15px;margin:0 0 10px;color:#c8d1e0}
+button{background:#2a3140;color:#dfe6f2;border:1px solid #3a4354;border-radius:7px;
+padding:6px 11px;font-size:13px;cursor:pointer}
+button:hover{background:#364052}
+button.primary{background:#2563eb;border-color:#2563eb;color:#fff}
+button.danger{background:#7f1d1d;border-color:#991b1b;color:#fecaca}
+button.danger:hover{background:#991b1b}
+main{max-width:1180px;margin:20px auto;padding:0 16px;display:grid;gap:18px}
+section{background:#171b23;border:1px solid #262d3a;border-radius:12px;padding:16px}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:7px 8px;border-bottom:1px solid #232a36;vertical-align:top}
+th{color:#8b98ab;font-weight:500;font-size:12px;text-transform:uppercase;letter-spacing:.04em}
+td.mono,.mono{font-family:ui-monospace,Consolas,monospace;font-size:12px;color:#a9b7cc;word-break:break-all}
+.status{display:inline-block;padding:2px 8px;border-radius:99px;font-size:12px;background:#243044;color:#bcd0ee}
+.status.done{background:#12351f;color:#86efac}.status.failed{background:#3d1717;color:#fca5a5}
+.status.queued,.status.downloading,.status.uploading,.status.offline_submitting{background:#3a2f10;color:#fcd34d}
+.err{color:#f87171;font-size:12px}
+.muted{color:#7f8ca1;font-size:12px}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+input[type=text]{background:#11151d;border:1px solid #333c4d;color:#e6e9ef;border-radius:7px;
+padding:7px 10px;min-width:280px}
+#toast{position:fixed;right:18px;bottom:18px;background:#1f2937;border:1px solid #374151;
+border-radius:9px;padding:10px 14px;opacity:0;transition:.2s;max-width:420px}
+#toast.show{opacity:1}
+.counts{display:flex;gap:14px;flex-wrap:wrap;color:#93a0b5;font-size:12px;margin-bottom:10px}
+.counts b{color:#e6e9ef}
+</style></head><body>
+<header><h1>TG115 后台</h1>
+<div class="row"><span id="clock" class="muted"></span>
+<form method="post" action="/admin/logout"><button>退出登录</button></form></div></header>
+<main>
+<section>
+<h2>最近任务</h2>
+<div class="counts" id="counts"></div>
+<table><thead><tr><th>ID</th><th>文件</th><th>状态</th><th>大小</th><th>115 路径</th><th>本地文件</th><th>操作</th></tr></thead>
+<tbody id="tasks"><tr><td colspan="7" class="muted">加载中…</td></tr></tbody></table>
+</section>
+<section>
+<h2>115 文件管理</h2>
+<div class="row">
+<input id="dirPath" type="text" value="/Telegram" placeholder="/Telegram">
+<button class="primary" onclick="browse()">浏览</button>
+<button class="danger" onclick="deleteSelected()">删除选中</button>
+<span class="muted" id="fsInfo"></span>
+</div>
+<table style="margin-top:12px"><thead><tr><th style="width:34px"></th><th>名称</th><th>大小</th><th>类型</th><th>ID</th></tr></thead>
+<tbody id="files"><tr><td colspan="5" class="muted">输入路径后点“浏览”</td></tr></tbody></table>
+</section>
+</main>
+<div id="toast"></div>
+<script>
+const $ = (id) => document.getElementById(id);
+function esc(v){return String(v??'').replace(/[&<>"']/g,(c)=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function fmtBytes(n){n=Number(n)||0;if(n<=0)return '0 B';const u=['B','KB','MB','GB','TB'];
+ let i=0;while(n>=1024&&i<u.length-1){n/=1024;i++;}return (i===0?n.toFixed(0):n.toFixed(1))+' '+u[i];}
+function toast(msg, isErr){const t=$('toast');t.textContent=msg;t.style.borderColor=isErr?'#7f1d1d':'#374151';t.classList.add('show');
+ clearTimeout(t._timer);t._timer=setTimeout(()=>t.classList.remove('show'),3200);}
+async function api(url, opts={}){
+ opts.headers=Object.assign({'X-Requested-With':'tg115-admin'},opts.headers||{});
+ const r=await fetch(url,opts);
+ if(r.status===401){location.href='/admin/login';throw new Error('未登录');}
+ let data={};try{data=await r.json();}catch(e){}
+ if(!r.ok||data.ok===false){throw new Error(data.error||('HTTP '+r.status));}
+ return data;
+}
+const STATUS={queued:'排队中',downloading:'下载中',uploading:'上传中',offline_submitting:'提交中',done:'已完成',failed:'失败'};
+async function loadTasks(){
+ try{
+  const data=await api('/admin/api/tasks');
+  $('counts').innerHTML=Object.entries(data.counts||{}).map(([k,v])=>`<span>${esc(STATUS[k]||k)} <b>${v}</b></span>`).join('')||'<span>暂无任务</span>';
+  if(!data.tasks.length){$('tasks').innerHTML='<tr><td colspan="7" class="muted">还没有任务</td></tr>';return;}
+  $('tasks').innerHTML=data.tasks.map(t=>{
+   const cls=(t.status||'').replace(/[^a-z_]/g,'');
+   const local=t.local_exists?`${fmtBytes(t.local_size)}`:'<span class="muted">已删除/不存在</span>';
+   const err=t.error?`<div class="err">${esc(t.error)}</div>`:'';
+   const remote=t.remote_path||t.remote_dir||'';
+   const delLocal=t.status==='done'||t.status==='failed'?`<button class="danger" onclick="delLocal(${t.id})">删本地</button>`:'';
+   const delRemote=t.remote_id?`<button class="danger" onclick="delRemote(${t.id})">删115</button>`:'';
+   return `<tr><td>${t.id}</td><td><div>${esc(t.filename)}</div><div class="muted">${esc(t.kind)}</div>${err}</td>
+   <td><span class="status ${cls}">${esc(STATUS[t.status]||t.status)}</span></td><td>${fmtBytes(t.size||t.local_size)}</td>
+   <td class="mono">${esc(remote)}</td><td>${local}</td><td class="row">${delLocal}${delRemote}</td></tr>`;
+  }).join('');
+ }catch(e){toast(e.message,true);}
+}
+async function delLocal(id){
+ if(!confirm('删除任务 #'+id+' 的记录和本地暂存文件？')) return;
+ try{await api('/admin/api/tasks/'+id+'/delete-local',{method:'POST'});toast('已删除本地文件');loadTasks();}
+ catch(e){toast(e.message,true);}
+}
+async function delRemote(id){
+ if(!confirm('从 115 网盘删除任务 #'+id+' 对应的文件？此操作不可恢复。')) return;
+ try{await api('/admin/api/tasks/'+id+'/delete-remote',{method:'POST'});toast('已删除 115 文件');loadTasks();}
+ catch(e){toast(e.message,true);}
+}
+function setPath(p){$('dirPath').value=p;browse();}
+async function browse(){
+ const path=$('dirPath').value.trim()||'/';
+ try{
+  const data=await api('/admin/api/fs?path='+encodeURIComponent(path));
+  $('dirPath').value=data.path;
+  $('fsInfo').textContent=data.items.length+' 项';
+  const rows=[];
+  if(data.path!=='/') rows.push(`<tr><td></td><td><a href="#" data-path="${esc(data.parent)}" onclick="setPath(this.dataset.path);return false">⬆ 上一级</a></td><td></td><td></td><td></td></tr>`);
+  rows.push(...data.items.map(it=>{
+   const full=(data.path==='/'?'':data.path)+'/'+it.name;
+   const name=it.is_dir?`<a href="#" data-path="${esc(full)}" onclick="setPath(this.dataset.path);return false">📁 ${esc(it.name)}</a>`:`📄 ${esc(it.name)}`;
+   return `<tr><td><input type="checkbox" class="fsck" value="${it.id}"></td><td>${name}</td>
+   <td>${esc(it.size_text)}</td><td>${it.is_dir?'目录':'文件'}</td><td class="mono">${it.id}</td></tr>`;
+  }));
+  $('files').innerHTML=rows.join('')||'<tr><td colspan="5" class="muted">空目录</td></tr>';
+ }catch(e){toast(e.message,true);}
+}
+async function deleteSelected(){
+ const ids=[...document.querySelectorAll('.fsck:checked')].map(x=>Number(x.value)).filter(Boolean);
+ if(!ids.length){toast('先勾选要删除的文件/文件夹',true);return;}
+ if(!confirm('从 115 删除选中的 '+ids.length+' 项？文件夹会连同内容一起删除，不可恢复。')) return;
+ try{await api('/admin/api/fs/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids})});
+  toast('已删除 '+ids.length+' 项');browse();}catch(e){toast(e.message,true);}
+}
+loadTasks();setInterval(loadTasks,5000);
+setInterval(()=>{$('clock').textContent=new Date().toLocaleTimeString('zh-CN',{hour12:false});},1000);
+</script></body></html>"""

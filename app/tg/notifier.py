@@ -8,9 +8,10 @@ import time
 from ..db import Store
 from . import ui
 
-try:  # pragma: no cover - only used to special-case a harmless Telegram error
-    from telethon.errors import MessageNotModifiedError
+try:  # pragma: no cover - only used to special-case harmless Telegram errors
+    from telethon.errors import FloodWaitError, MessageNotModifiedError
 except Exception:  # pragma: no cover
+    FloodWaitError = None  # type: ignore[assignment,misc]
     MessageNotModifiedError = None  # type: ignore[assignment,misc]
 
 
@@ -44,6 +45,15 @@ class Notifier:
             if MessageNotModifiedError is not None and isinstance(
                 exc, MessageNotModifiedError
             ):
+                return
+            if FloodWaitError is not None and isinstance(exc, FloodWaitError):
+                # Telegram asks us to slow down; the next progress update (or a
+                # terminal edit) will refresh the message anyway.
+                self.logger.debug(
+                    "status edit for task %s hit FloodWait(%ss)",
+                    task.get("id"),
+                    getattr(exc, "seconds", "?"),
+                )
                 return
             self.logger.warning("could not update status message for task %s: %s", task.get("id"), exc)
 

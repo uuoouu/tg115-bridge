@@ -19,6 +19,7 @@ from .tg.client import build_client
 from .tg.ingest_bot import IngestBot
 from .tg.notifier import Notifier
 from .tg.offline_bot import OfflineBot
+from .webadmin import AdminPanel
 
 LOGGER = logging.getLogger("tg115")
 
@@ -61,6 +62,12 @@ async def _run() -> None:
                 "115 cookie 文件缺失或为空: %s（或在容器内运行 python -m app.p115_login --cookie）",
                 settings.p115_cookie_file,
             )
+
+    try:
+        version = await p115.warmup()
+        LOGGER.info("115 client ready: p115client %s", version)
+    except Exception as exc:  # noqa: BLE001 - must not stop Telegram bots
+        LOGGER.error("115 client import warmup failed: %s", exc)
 
     if settings.proxy is None:
         LOGGER.warning("telegram proxy: disabled（国内网络通常需要设置 TG_PROXY）")
@@ -106,10 +113,17 @@ async def _run() -> None:
     ingest_bot.register()
     offline_bot.register()
 
+    admin = AdminPanel(settings, store, p115, LOGGER)
+    if admin.enabled:
+        LOGGER.info("web admin enabled at /admin (port %s)", settings.health_port)
+    else:
+        LOGGER.info("web admin disabled (set ADMIN_PASSWORD to enable)")
+
     health = HealthServer(
         settings.health_port,
         lambda: {"downloads": downloader.pending(), "uploads": queue.pending()},
         LOGGER,
+        admin=admin,
     )
 
     stop_event = asyncio.Event()
@@ -151,6 +165,12 @@ async def _run() -> None:
                 LOGGER.info("%s bot online: @%s", name, getattr(me, "username", "?"))
             except Exception:  # pragma: no cover - cosmetic
                 LOGGER.info("%s bot online", name)
+
+        try:
+            version = await p115.warmup()
+            LOGGER.info("115 client ready: p115client %s", version)
+        except Exception as exc:  # noqa: BLE001 - must not stop Telegram bots
+            LOGGER.error("115 client import warmup failed: %s", exc)
 
         downloader.start()
         queue.start()

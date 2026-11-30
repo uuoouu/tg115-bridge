@@ -33,6 +33,7 @@ Telegram 链接消息
 - 上传成功后默认删除本地文件，`KEEP_LOCAL=true` 可保留。
 - 任务状态存 SQLite（WAL），容器重启时进行中的任务标记为失败，已下载未上传的文件可在 `/files` 中看到记录。
 - 内置健康检查 HTTP 端口（默认 8099），`GET /health` 返回排队任务数。
+- 可选网页后台（`:8099/admin`）：查看任务、删除本地文件、浏览并删除 115 上的文件，设置 `ADMIN_PASSWORD` 启用。
 
 ## 目录结构
 
@@ -43,7 +44,8 @@ Telegram 链接消息
 │   ├── paths.py           # 文件名清洗、年/月目录、115 路径拼接
 │   ├── links.py           # magnet/ed2k/http 链接提取
 │   ├── db.py              # SQLite 任务与聊天设置
-│   ├── health.py          # 健康检查 HTTP
+│   ├── health.py          # 健康检查 HTTP（同时托管网页后台）
+│   ├── webadmin.py        # 网页后台：任务、本地删除、115 浏览/删除
 │   ├── p115_login.py      # 115 扫码授权助手（Cookie / access_token）
 │   ├── main.py            # 启动、任务装配、优雅退出
 │   ├── core/
@@ -194,6 +196,7 @@ vi .env
 | `MAX_OFFLINE_URLS` | 否 | 单条消息最多提交的链接数，默认 10 |
 | `KEEP_LOCAL` | 否 | `true` 上传成功后保留本地文件，默认删除 |
 | `HEALTH_PORT` | 否 | 健康检查端口，默认 8099 |
+| `ADMIN_PASSWORD` | 否 | 网页后台密码；留空 = 关闭后台，设置后访问 `:8099/admin` |
 
 ## 三、部署（绿联 Dx4600 / 通用 Docker）
 
@@ -273,7 +276,28 @@ docker compose -f docker-compose.ghcr.yml up -d
 - 给离线 Bot 发一条 magnet，应收到“已提交”回执；到 115 客户端查看离线任务。
 - `curl http://NAS_IP:8099/health` 返回类似 `{"ok": true, "pending": {"downloads": 0, "uploads": 0}}`。
 
-## 四、机器人命令
+## 五、网页后台
+
+在 `.env` 设置 `ADMIN_PASSWORD=一个强密码`，重新部署后浏览器打开：
+
+```
+http://NAS_IP:8099/admin
+```
+
+功能：
+
+- **任务列表**：查看最近的下载/上传任务、状态、本地文件是否还在、115 是否已上传。
+- **删除本地文件**：只允许删除 `DOWNLOAD_DIR` 目录内的文件，并同步删掉任务记录，释放 NAS 空间。
+- **删除 115 文件**：任务已上传时，可一键删除 115 上对应的文件（按上传时记录的文件 ID）。
+- **浏览 115**：输入或点击目录逐级浏览，勾选文件/文件夹后可删除。
+
+说明与安全：
+
+- 不设置 `ADMIN_PASSWORD` 时后台完全关闭（访问返回 503），`/health` 不受影响。
+- 后台是普通 HTTP，密码和 Cookie 不加密传输；请只在局域网使用，或放到反向代理 / VPN 后面。
+- 登录 Cookie 使用 HMAC 签名，改密码后旧会话自动失效。
+
+## 六、机器人命令
 
 | 命令 | 说明 |
 | --- | --- |
@@ -287,7 +311,9 @@ docker compose -f docker-compose.ghcr.yml up -d
 - 上传 Bot：直接发送文件即可，支持单文件、相册（多图/多视频）。单文件超过 `MAX_FILE_GB` 会被拒绝。
 - 离线 Bot：直接发送文本消息，自动提取链接；不以 `/` 开头的消息才视为链接消息。支持一条消息多个链接（上限 `MAX_OFFLINE_URLS`）。
 
-## 五、常见问题
+## 七、常见问题
+
+**上传时报 `cannot import name 'DirNode' from partially initialized module 'p115client.type'`？** 这是 p115client 0.0.9.7.8.3 的循环导入缺陷（`const` 与 `type` 互相 import）。镜像构建阶段已自动打补丁，拉取 2026-11-30 之后的镜像即可；旧镜像会复现。
 
 **为什么不用 Bot API？** Bot API 的 `getFile` 限制 20MB，且需要公网 webhook。Telethon 以 MTProto 连接，机器人账号可下载/上传最大 2GB，更适合 NAS 内网部署。
 
@@ -307,7 +333,7 @@ docker compose -f docker-compose.ghcr.yml up -d
 
 **日志在哪？** `docker compose logs -f`；日志为单行 JSON 风格文本，包含任务 ID、用户 ID 与错误原因。
 
-## 六、开发与测试
+## 八、开发与测试
 
 项目不依赖第三方包即可运行单元测试（测试用标准库 + 假对象）：
 

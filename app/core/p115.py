@@ -366,6 +366,7 @@ class P115Service:
         return {
             "dir_id": dir_id,
             "file_id": data.get("file_id") or data.get("id"),
+            "remote_id": str(data.get("file_id") or data.get("id") or ""),
             "name": data.get("file_name") or data.get("filename") or local.name,
             "raw": resp,
         }
@@ -421,6 +422,124 @@ class P115Service:
             raise
         except Exception as exc:
             raise P115APIError(f"115 离线下载提交失败: {exc}") from exc
+
+    # ---------------------------------------------------------- admin helpers
+    @staticmethod
+    def _normalize_item(item: dict[str, Any]) -> dict[str, Any] | None:
+        raw_id = (
+            item.get("fid")
+            or item.get("file_id")
+            or item.get("id")
+            or item.get("cid")
+        )
+        try:
+            item_id = int(raw_id or 0)
+        except (TypeError, ValueError):
+            item_id = 0
+        name = str(
+            item.get("n")
+            or item.get("fn")
+            or item.get("name")
+            or item.get("file_name")
+            or ""
+        )
+        if not item_id or not name:
+            return None
+        try:
+            size = int(item.get("s") or item.get("fs") or item.get("size") or 0)
+        except (TypeError, ValueError):
+            size = 0
+        is_dir = item.get("fc") in (0, "0") or bool(
+            item.get("is_dir") or item.get("is_folder")
+        )
+        return {"id": item_id, "name": name, "is_dir": is_dir, "size": size}
+
+    @classmethod
+    def _items_from_response(cls, resp: Any) -> list[dict[str, Any]]:
+        if isinstance(resp, list):
+            data = resp
+        else:
+            data = resp.get("data")
+            if isinstance(data, dict):
+                data = (
+                    data.get("list")
+                    or data.get("items")
+                    or data.get("files")
+                    or data.get("data")
+                    or []
+                )
+        if not isinstance(data, list):
+            return []
+        items = []
+        for raw in data:
+            if not isinstance(raw, dict):
+                continue
+            item = cls._normalize_item(raw)
+            if item is not None:
+                items.append(item)
+        return items
+
+    def _list_dir_sync(self, path: str) -> dict[str, Any]:
+        from p115client import check_response
+
+        path = normalize_remote_dir(path)
+        client = self._client_for_call()
+        if self.mode == "open":
+            dir_id = 0 if path == "/" else self._open_lookup(client, path)
+            if path != "/" and not dir_id:
+                raise P115APIError(f"115 目录不存在: {path}")
+            resp = check_response(
+                client.fs_files({"cid": dir_id, "limit": 1000, "offset": 0})
+            )
+        else:
+            dir_id = 0 if path == "/" else self._try_getid(client, path)
+            if path != "/" and not dir_id:
+                raise P115APIError(f"115 目录不存在: {path}")
+            resp = check_response(
+                client.fs_files(
+                    {"cid": dir_id, "limit": 1000, "offset": 0, "show_dir": 1}
+                )
+            )
+        return {"path": path, "items": self._items_from_response(resp)}
+
+    def _delete_fids_sync(self, ids: Iterable[int | str]) -> dict[str, Any]:
+        from p115client import check_response
+
+        values = [int(value) for value in ids if str(value).strip()]
+        if not values:
+            raise P115APIError("没有选择要删除的文件")
+        if len(values) > 5000:
+            raise P115APIError("一次最多删除 5000 个文件")
+        client = self._client_for_call()
+        return check_response(client.fs_delete(values))
+
+    @staticmethod
+    def _warmup_sync() -> str:
+        """Import p115client once, early, to surface broken installs at startup."""
+
+        import p115client
+        from p115client.type import DirNode  # noqa: F401
+
+        return str(getattr(p115client, "__version__", "unknown"))
+
+    async def warmup(self) -> str:
+        return await asyncio.to_thread(self._warmup_sync)
+
+    async def list_dir(self, path: str) -> dict[str, Any]:
+        try:
+            return await asyncio.to_thread(self._list_dir_sync, path)
+        except P115APIError:
+            raise
+        except Exception as exc:
+            raise P115APIError(f"115 列目录失败: {exc}") from exc
+
+    async def delete_fids(self, ids: Iterable[int | str]) -> dict[str, Any]:
+        try:
+            return await asyncio.to_thread(self._delete_fids_sync, ids)
+        except P115APIError:
+            raise
+        except Exception as exc:
+            raise P115APIError(f"115 删除失败: {exc}") from exc
 
     # ------------------------------------------------------------- readiness
     def ready(self) -> bool:

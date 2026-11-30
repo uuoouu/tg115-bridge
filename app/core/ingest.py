@@ -69,6 +69,7 @@ class IngestService:
                 task_id,
                 status="done",
                 remote_path=remote_path,
+                remote_id=str(result.get("remote_id") or ""),
                 size=size,
                 error=None,
             )

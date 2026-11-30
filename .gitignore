@@ -21,3 +21,6 @@ dist/
 
 # 个人需求文档（不入库）
 telegram转115需求.md
+
+# local pip leftovers
+pip-*/
