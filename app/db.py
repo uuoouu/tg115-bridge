@@ -109,6 +109,7 @@ class Store:
         payload: str = "",
         error: str | None = None,
     ) -> int:
+        payload = payload or ""
         now = iso(utcnow())
         cursor = self._conn.execute(
             """

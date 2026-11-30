@@ -116,7 +116,7 @@ class IngestBot(BaseBot):
             filename,
         )
         api_message_id = message.id
-        task = self.store.create_task(
+        task_id = self.store.create_task(
             kind="upload",
             chat_id=chat_id,
             bot=self.bot_name,
@@ -136,8 +136,8 @@ class IngestBot(BaseBot):
                 f"🎯 <code>{ui.esc(self.effective_dir(chat_id))}</code>",
                 parse_mode="html",
             )
-            self.store.update_task(task["id"], status_message_id=sent.id)
+            self.store.update_task(task_id, status_message_id=sent.id)
         except Exception as exc:
             self.logger.warning("could not send acknowledgement: %s", exc)
 
-        await self.downloader.submit(DownloadJob(task["id"], message, destination))
+        await self.downloader.submit(DownloadJob(task_id, message, destination))

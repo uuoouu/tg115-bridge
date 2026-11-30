@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 
 from telethon import events
@@ -62,7 +63,7 @@ class OfflineBot(BaseBot):
 
         urls = [link.url for link in links]
         directory = self.effective_dir(event.chat_id)
-        task = self.store.create_task(
+        task_id = self.store.create_task(
             kind="offline",
             chat_id=int(event.chat_id),
             bot=self.bot_name,
@@ -70,7 +71,7 @@ class OfflineBot(BaseBot):
             message_id=getattr(event.message, "id", None),
             filename=f"{len(urls)} 个链接",
             remote_dir=directory,
-            payload=None,
+            payload=json.dumps({"urls": urls}),
         )
         try:
             sent = await event.reply(
@@ -80,8 +81,8 @@ class OfflineBot(BaseBot):
                 "提交到 115 离线下载中…",
                 parse_mode="html",
             )
-            self.store.update_task(task["id"], status_message_id=sent.id)
+            self.store.update_task(task_id, status_message_id=sent.id)
         except Exception as exc:
             self.logger.warning("could not send acknowledgement: %s", exc)
 
-        await self.queue.put(task["id"])
+        await self.queue.put(task_id)
