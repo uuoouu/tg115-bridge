@@ -169,6 +169,42 @@ class BotTaskWiringTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stored["kind"], "offline")
         self.assertEqual(stored["status"], "queued")
 
+    async def test_paused_control_holds_new_uploads(self) -> None:
+        from app.core.control import ServiceControl
+
+        control = ServiceControl()
+        control.paused = True
+        downloader = FakeDownloader()
+        bot = IngestBot(
+            None, self.settings, self.store, FakeQueue(), downloader, LOG, control
+        )
+        message = FakeMessage()
+
+        await bot.accept(message)
+
+        self.assertEqual(downloader.jobs, [])
+        task = self.store.list_tasks(limit=1)[0]
+        self.assertEqual(task["status"], "paused")
+        self.assertTrue(any("已暂停" in reply for reply in message.replies))
+
+    async def test_paused_control_holds_new_offline_links(self) -> None:
+        from app.core.control import ServiceControl
+
+        control = ServiceControl()
+        control.paused = True
+        queue = FakeQueue()
+        bot = OfflineBot(None, self.settings, self.store, queue, LOG, control)
+        event = FakeEvent(
+            "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+        )
+
+        await bot.on_links(event)
+
+        self.assertEqual(queue.ids, [])
+        task = self.store.list_tasks(limit=1)[0]
+        self.assertEqual(task["status"], "paused")
+        self.assertTrue(any("已暂停" in reply for reply in event.replies))
+
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()

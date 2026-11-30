@@ -63,8 +63,9 @@ class IngestBot(BaseBot):
         queue,
         downloader: MediaDownloader,
         logger: logging.Logger,
+        control=None,
     ) -> None:
-        super().__init__(client, settings, store, queue, logger)
+        super().__init__(client, settings, store, queue, logger, control)
         self.default_dir = settings.p115_upload_base
         self.downloader = downloader
 
@@ -128,6 +129,7 @@ class IngestBot(BaseBot):
             filename,
         )
         api_message_id = message.id
+        paused = bool(self.control and self.control.paused)
         task_id = self.store.create_task(
             kind="upload",
             chat_id=chat_id,
@@ -139,17 +141,19 @@ class IngestBot(BaseBot):
             expected_size=size,
             remote_dir=self.effective_dir(chat_id),
             payload=json.dumps({"date": moment.isoformat()}),
+            status="paused" if paused else "queued",
         )
         try:
             sent = await message.reply(
-                "📥 已收到文件，开始下载\n"
-                f"📄 <code>{ui.esc(filename)}</code>\n"
-                f"📦 {format_bytes(size)}\n"
-                f"🎯 <code>{ui.esc(self.effective_dir(chat_id))}</code>",
+                ("⏸ 服务已暂停，任务已排队\n" if paused else "📥 已收到文件，开始下载\n")
+                + f"📄 <code>{ui.esc(filename)}</code>\n"
+                + f"📦 {format_bytes(size)}\n"
+                + f"🎯 <code>{ui.esc(self.effective_dir(chat_id))}</code>",
                 parse_mode="html",
             )
             self.store.update_task(task_id, status_message_id=sent.id)
         except Exception as exc:
             self.logger.warning("could not send acknowledgement: %s", exc)
 
-        await self.downloader.submit(DownloadJob(task_id, message, destination))
+        if not paused:
+            await self.downloader.submit(DownloadJob(task_id, message, destination))

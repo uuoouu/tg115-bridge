@@ -58,6 +58,8 @@ class AdminPanel:
         downloader=None,
         queue=None,
         resume_media=None,
+        pause_all=None,
+        resume_all=None,
     ) -> None:
         self.settings = settings
         self.store = store
@@ -66,6 +68,8 @@ class AdminPanel:
         self.downloader = downloader
         self.queue = queue
         self.resume_media = resume_media
+        self.pause_all = pause_all
+        self.resume_all = resume_all
         password = settings.admin_password or ""
         self.enabled = bool(password)
         self._secret = hashlib.sha256(f"tg115-admin:{password}".encode()).digest()
@@ -189,6 +193,14 @@ class AdminPanel:
             return await self._fs_delete(body)
         if path == "/admin/api/sync-remote" and method == "POST":
             return await self._sync_all_remote(body)
+        if path == "/admin/api/pause-all" and method == "POST":
+            return await self._pause_all()
+        if path == "/admin/api/resume-all" and method == "POST":
+            return await self._resume_all()
+        if path == "/admin/api/tasks/clear-failed" and method == "POST":
+            return await self._clear_tasks(("failed",), "失败")
+        if path == "/admin/api/tasks/clear-all" and method == "POST":
+            return await self._clear_tasks(None, "全部")
         if path.startswith("/admin/api/tasks/") and method == "POST":
             return await self._task_action(path, body)
         return self._json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "接口不存在"})
@@ -301,6 +313,41 @@ class AdminPanel:
             HTTPStatus.OK,
             {"ok": True, "present": present, "missing": missing, "errors": errors},
         )
+
+    async def _pause_all(self) -> tuple[int, dict[str, str], bytes]:
+        if self.pause_all is None:
+            return self._json(
+                HTTPStatus.SERVICE_UNAVAILABLE, {"ok": False, "error": "运行时未就绪"}
+            )
+        result = await self.pause_all()
+        return self._json(HTTPStatus.OK, {"ok": True, **result})
+
+    async def _resume_all(self) -> tuple[int, dict[str, str], bytes]:
+        if self.resume_all is None:
+            return self._json(
+                HTTPStatus.SERVICE_UNAVAILABLE, {"ok": False, "error": "运行时未就绪"}
+            )
+        result = await self.resume_all()
+        return self._json(HTTPStatus.OK, {"ok": True, **result})
+
+    async def _clear_tasks(
+        self, statuses: tuple[str, ...] | None, label: str
+    ) -> tuple[int, dict[str, str], bytes]:
+        if statuses is None and self.downloader is not None:
+            for task_id in self.downloader.active_ids():
+                task = self.store.get_task(task_id)
+                if task and task.get("local_path"):
+                    local = Path(task["local_path"])
+                    if self._inside_download_dir(local):
+                        try:
+                            local.unlink()
+                        except OSError:
+                            pass
+                self.downloader.cancel(task_id)
+            await asyncio.sleep(0)
+        deleted = self.store.delete_tasks(statuses)
+        self.logger.info("admin cleared %s tasks: %s", label, deleted)
+        return self._json(HTTPStatus.OK, {"ok": True, "deleted": deleted})
 
     async def _task_action(
         self, path: str, body: bytes
@@ -594,6 +641,8 @@ section{background:#171b23;border:1px solid #262d3a;border-radius:12px;padding:1
 table{width:100%;border-collapse:collapse}
 th,td{text-align:left;padding:7px 8px;border-bottom:1px solid #232a36;vertical-align:top}
 th{color:#8b98ab;font-weight:500;font-size:12px;text-transform:uppercase;letter-spacing:.04em}
+.tablewrap{max-height:58vh;overflow:auto;border:1px solid #263041;border-radius:8px}
+.tablewrap thead th{position:sticky;top:0;background:#161c26;z-index:1}
 td.mono,.mono{font-family:ui-monospace,Consolas,monospace;font-size:12px;color:#a9b7cc;word-break:break-all}
 .status{display:inline-block;padding:2px 8px;border-radius:99px;font-size:12px;background:#243044;color:#bcd0ee}
 .status.done{background:#12351f;color:#86efac}.status.failed{background:#3d1717;color:#fca5a5}
@@ -618,11 +667,15 @@ border-radius:9px;padding:10px 14px;opacity:0;transition:.2s;max-width:420px}
 <h2>最近任务</h2>
 <div class="row" style="align-items:center;gap:10px;margin-bottom:8px">
 <button onclick="syncRemote()">同步 115 状态</button>
+<button onclick="pauseAll()">⏸ 暂停全部</button>
+<button onclick="resumeAll()">▶ 恢复全部</button>
+<button class="danger" onclick="clearFailed()">清空失败</button>
+<button class="danger" onclick="clearAll()">清空全部</button>
 <span class="muted" id="syncInfo"></span>
 </div>
 <div class="counts" id="counts"></div>
-<table><thead><tr><th>ID</th><th>文件</th><th>状态</th><th>大小</th><th>115 路径</th><th>本地文件</th><th>操作</th></tr></thead>
-<tbody id="tasks"><tr><td colspan="7" class="muted">加载中…</td></tr></tbody></table>
+<div class="tablewrap"><table><thead><tr><th>ID</th><th>文件</th><th>状态</th><th>大小</th><th>115 路径</th><th>本地文件</th><th>操作</th></tr></thead>
+<tbody id="tasks"><tr><td colspan="7" class="muted">加载中…</td></tr></tbody></table></div>
 </section>
 <section>
 <h2>115 文件管理</h2>
@@ -711,6 +764,29 @@ async function syncRemote(){
   info.textContent=`在 115：${d.present} · 已删除：${d.missing} · 失败：${d.errors}`;
   toast('115 状态已同步');loadTasks();
  }catch(e){info.textContent='';toast(e.message,true);}
+}
+async function pauseAll(){
+ if(!confirm('暂停所有下载和排队任务？正在上传 115 的文件会完成当前传输。'))return;
+ try{const d=await api('/admin/api/pause-all',{method:'POST'});
+  toast(`已暂停 ${d.paused} 个任务，取消 ${d.cancelled} 个下载`);loadTasks();
+ }catch(e){toast(e.message,true);}
+}
+async function resumeAll(){
+ try{const d=await api('/admin/api/resume-all',{method:'POST'});
+  toast(`恢复 ${d.requeued} 个任务，重新下载 ${d.restarted} 个，失败 ${d.failed} 个`);loadTasks();
+ }catch(e){toast(e.message,true);}
+}
+async function clearFailed(){
+ if(!confirm('清空所有失败任务记录？本地暂存文件不会被删除。'))return;
+ try{const d=await api('/admin/api/tasks/clear-failed',{method:'POST'});
+  toast(`已清空 ${d.deleted} 条失败记录`);loadTasks();
+ }catch(e){toast(e.message,true);}
+}
+async function clearAll(){
+ if(!confirm('清空全部任务记录？正在下载的任务会被取消，本地暂存文件不会被删除。'))return;
+ try{const d=await api('/admin/api/tasks/clear-all',{method:'POST'});
+  toast(`已清空 ${d.deleted} 条记录`);loadTasks();
+ }catch(e){toast(e.message,true);}
 }
 async function deleteTask(id){
  if(!confirm('删除任务 #'+id+'？正在下载的任务会停止，本地暂存文件会一并删除。')) return;

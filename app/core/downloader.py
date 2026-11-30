@@ -79,6 +79,9 @@ class MediaDownloader:
         run = self._active.get(task_id)
         return run is not None and not run.done()
 
+    def active_ids(self) -> list[int]:
+        return [tid for tid, run in self._active.items() if not run.done()]
+
     def pending(self) -> int:
         return self._queue.qsize()
 

@@ -6,8 +6,10 @@ import asyncio
 import logging
 import signal
 import sys
+from pathlib import Path
 
 from .config import ConfigError, Settings, ensure_runtime_dirs, load_settings
+from .core.control import ServiceControl
 from .core.downloader import DownloadJob, MediaDownloader
 from .core.ingest import IngestService
 from .core.offline import OfflineService
@@ -107,6 +109,63 @@ async def _run() -> None:
     services["upload"] = IngestService(settings, store, p115, notifier, LOGGER)
     services["offline"] = OfflineService(settings, store, p115, notifier, LOGGER)
 
+    control = ServiceControl()
+
+    async def pause_all() -> dict:
+        """Pause downloads and queued uploads; no new work starts."""
+
+        control.paused = True
+        paused = store.pause_unfinished()
+        cancelled = 0
+        for task_id in downloader.active_ids():
+            if downloader.cancel(task_id):
+                cancelled += 1
+        LOGGER.info("pause all: %s tasks paused, %s downloads cancelled", paused, cancelled)
+        return {"paused": paused, "cancelled": cancelled}
+
+    async def resume_all() -> dict:
+        """Requeue every paused task; re-fetch media when the local file is gone."""
+
+        control.paused = False
+        tasks = store.list_tasks(statuses=("paused",), limit=10000)
+        tasks.reverse()
+        counts = {"requeued": 0, "restarted": 0, "failed": 0}
+        semaphore = asyncio.Semaphore(3)
+
+        async def restore(task: dict) -> None:
+            async with semaphore:
+                if task["kind"] == "offline":
+                    store.update_task(task["id"], status="queued", error=None)
+                    await queue.put(task["id"])
+                    counts["requeued"] += 1
+                    return
+                local = task.get("local_path") or ""
+                try:
+                    ready = (
+                        bool(local)
+                        and Path(local).is_file()
+                        and Path(local).stat().st_size > 0
+                    )
+                except OSError:
+                    ready = False
+                if ready:
+                    store.update_task(task["id"], status="queued", error=None)
+                    await queue.put(task["id"])
+                    counts["requeued"] += 1
+                    return
+                try:
+                    await resume_media(task)
+                    counts["restarted"] += 1
+                except Exception as exc:  # noqa: BLE001 - report per task
+                    store.update_task(
+                        task["id"], status="failed", error=f"恢复失败: {exc}"
+                    )
+                    counts["failed"] += 1
+
+        await asyncio.gather(*(restore(task) for task in tasks))
+        LOGGER.info("resume all: %s", counts)
+        return counts
+
     async def resume_media(task: dict) -> None:
         """Re-fetch the Telegram message and restart a paused download."""
 
@@ -126,9 +185,11 @@ async def _run() -> None:
         await downloader.submit(DownloadJob(task["id"], message, destination))
 
     ingest_bot = IngestBot(
-        clients["ingest"], settings, store, queue, downloader, LOGGER
+        clients["ingest"], settings, store, queue, downloader, LOGGER, control
     )
-    offline_bot = OfflineBot(clients["offline"], settings, store, queue, LOGGER)
+    offline_bot = OfflineBot(
+        clients["offline"], settings, store, queue, LOGGER, control
+    )
     ingest_bot.register()
     offline_bot.register()
 
@@ -140,6 +201,8 @@ async def _run() -> None:
         downloader=downloader,
         queue=queue,
         resume_media=resume_media,
+        pause_all=pause_all,
+        resume_all=resume_all,
     )
     if admin.enabled:
         LOGGER.info("web admin enabled at /admin (port %s)", settings.health_port)

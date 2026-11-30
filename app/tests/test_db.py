@@ -84,6 +84,26 @@ class StoreTest(unittest.TestCase):
         self.assertIsNone(self.store.get_task(task["id"]))
         self.assertFalse(self.store.delete_task(task["id"]))
 
+    def test_pause_unfinished_only_touches_queued_and_downloading(self):
+        queued = self._task(status="queued")
+        downloading = self._task(status="downloading")
+        uploading = self._task(status="uploading")
+        done = self._task(status="done")
+        self.assertEqual(self.store.pause_unfinished(), 2)
+        self.assertEqual(self.store.get_task(queued["id"])["status"], "paused")
+        self.assertEqual(self.store.get_task(downloading["id"])["status"], "paused")
+        self.assertEqual(self.store.get_task(uploading["id"])["status"], "uploading")
+        self.assertEqual(self.store.get_task(done["id"])["status"], "done")
+
+    def test_delete_tasks_by_status_and_all(self):
+        self._task(status="failed")
+        self._task(status="failed")
+        self._task(status="done")
+        self.assertEqual(self.store.delete_tasks(("failed",)), 2)
+        self.assertEqual(self.store.counts_by_status().get("failed", 0), 0)
+        self.assertEqual(self.store.delete_tasks(), 1)
+        self.assertEqual(self.store.list_tasks(limit=10), [])
+
     def test_remote_id_defaults_and_updates(self):
         task = self._task()
         self.assertEqual(task["remote_id"], "")

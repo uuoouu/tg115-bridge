@@ -30,12 +30,14 @@ class BaseBot:
         store: Store,
         queue,
         logger: logging.Logger,
+        control=None,
     ) -> None:
         self.client = client
         self.settings = settings
         self.store = store
         self.queue = queue
         self.logger = logger
+        self.control = control
 
     # ------------------------------------------------------------- utilities
     async def reply(self, event, text: str) -> None:

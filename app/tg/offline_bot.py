@@ -25,8 +25,9 @@ class OfflineBot(BaseBot):
         store: Store,
         queue,
         logger: logging.Logger,
+        control=None,
     ) -> None:
-        super().__init__(client, settings, store, queue, logger)
+        super().__init__(client, settings, store, queue, logger, control)
         self.default_dir = settings.p115_offline_dir
 
     def register(self) -> None:
@@ -79,6 +80,7 @@ class OfflineBot(BaseBot):
             target = remote_join(directory, year, month)
         else:
             target = directory
+        paused = bool(self.control and self.control.paused)
         task_id = self.store.create_task(
             kind="offline",
             chat_id=int(event.chat_id),
@@ -87,6 +89,7 @@ class OfflineBot(BaseBot):
             message_id=getattr(event.message, "id", None),
             filename=f"{len(urls)} 个链接",
             remote_dir=directory,
+            status="paused" if paused else "queued",
             payload=json.dumps(
                 {
                     "urls": urls,
@@ -102,11 +105,16 @@ class OfflineBot(BaseBot):
                 f"🔗 {len(urls)} 个链接\n"
                 f"{selected_note}"
                 f"🎯 <code>{ui.esc(target)}</code>\n"
-                "提交到 115 离线下载中…",
+                + (
+                    "⏸ 服务已暂停，恢复后自动提交。"
+                    if paused
+                    else "提交到 115 离线下载中…"
+                ),
                 parse_mode="html",
             )
             self.store.update_task(task_id, status_message_id=sent.id)
         except Exception as exc:
             self.logger.warning("could not send acknowledgement: %s", exc)
 
-        await self.queue.put(task_id)
+        if not paused:
+            await self.queue.put(task_id)

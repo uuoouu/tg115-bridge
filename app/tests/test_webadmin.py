@@ -240,6 +240,7 @@ class FakeQueue:
 class FakeDownloader:
     def __init__(self):
         self.cancelled: list[int] = []
+        self.active = [7]
 
     def cancel(self, task_id: int) -> bool:
         self.cancelled.append(task_id)
@@ -247,6 +248,9 @@ class FakeDownloader:
 
     def is_active(self, task_id: int) -> bool:
         return False
+
+    def active_ids(self) -> list[int]:
+        return list(self.active)
 
 
 class AdminTaskActionTest(unittest.IsolatedAsyncioTestCase):
@@ -272,6 +276,17 @@ class AdminTaskActionTest(unittest.IsolatedAsyncioTestCase):
             self.resumed.append(task)
             self.store.update_task(task["id"], status="queued")
 
+        self.pause_calls = 0
+        self.resume_calls = 0
+
+        async def pause_all():
+            self.pause_calls += 1
+            return {"paused": 2, "cancelled": 1}
+
+        async def resume_all():
+            self.resume_calls += 1
+            return {"requeued": 1, "restarted": 0, "failed": 0}
+
         self.panel = AdminPanel(
             self.settings,
             self.store,
@@ -280,6 +295,8 @@ class AdminTaskActionTest(unittest.IsolatedAsyncioTestCase):
             downloader=self.downloader,
             queue=self.queue,
             resume_media=resume_media,
+            pause_all=pause_all,
+            resume_all=resume_all,
         )
         self.cookie = ""
 
@@ -422,6 +439,47 @@ class AdminTaskActionTest(unittest.IsolatedAsyncioTestCase):
         self.panel.p115.items_override = []
         status, data = await self.post("/admin/api/sync-remote")
         self.assertEqual((data["present"], data["missing"]), (0, 2))
+
+    async def test_pause_all_and_resume_all(self):
+        await self.login()
+        status, data = await self.post("/admin/api/pause-all")
+        self.assertEqual(status, 200)
+        self.assertEqual((data["paused"], data["cancelled"]), (2, 1))
+        self.assertEqual(self.pause_calls, 1)
+        status, data = await self.post("/admin/api/resume-all")
+        self.assertEqual(status, 200)
+        self.assertEqual(data["requeued"], 1)
+        self.assertEqual(self.resume_calls, 1)
+
+    async def test_clear_failed_keeps_other_tasks(self):
+        self.store.create_task(kind="upload", chat_id=1, status="failed")
+        done_id = self.store.create_task(kind="upload", chat_id=1, status="done")
+        await self.login()
+        status, data = await self.post("/admin/api/tasks/clear-failed")
+        self.assertEqual(status, 200)
+        self.assertEqual(data["deleted"], 1)
+        self.assertIsNotNone(self.store.get_task(done_id))
+
+    async def test_clear_all_cancels_downloads_and_removes_rows(self):
+        self.store.create_task(kind="upload", chat_id=1, status="done")
+        self.store.create_task(kind="offline", chat_id=1, status="paused")
+        await self.login()
+        status, data = await self.post("/admin/api/tasks/clear-all")
+        self.assertEqual(status, 200)
+        self.assertEqual(data["deleted"], 2)
+        self.assertEqual(self.store.list_tasks(limit=10), [])
+        self.assertIn(7, self.downloader.cancelled)
+
+    async def test_panel_has_scroll_container_and_global_buttons(self):
+        await self.login()
+        status, _, body = await self.panel.handle(
+            "GET", "/admin", {"cookie": self.cookie}, b""
+        )
+        self.assertEqual(status, 200)
+        text = body.decode()
+        self.assertIn("tablewrap", text)
+        self.assertIn("暂停全部", text)
+        self.assertIn("清空全部", text)
 
 
 if __name__ == "__main__":

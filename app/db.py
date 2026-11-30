@@ -183,6 +183,29 @@ class Store:
         cursor = self._conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
         return cursor.rowcount > 0
 
+    def pause_unfinished(self) -> int:
+        """Mark every queued/downloading task as paused."""
+
+        cursor = self._conn.execute(
+            "UPDATE tasks SET status = 'paused', updated_at = ? "
+            "WHERE status IN ('queued', 'downloading')",
+            (iso(utcnow()),),
+        )
+        return cursor.rowcount
+
+    def delete_tasks(self, statuses: tuple[str, ...] | None = None) -> int:
+        """Delete tasks (optionally only those in given statuses)."""
+
+        if statuses:
+            placeholders = ", ".join("?" for _ in statuses)
+            cursor = self._conn.execute(
+                f"DELETE FROM tasks WHERE status IN ({placeholders})", statuses
+            )
+        else:
+            cursor = self._conn.execute("DELETE FROM tasks")
+        return cursor.rowcount
+
+
     def list_tasks(
         self,
         *,
