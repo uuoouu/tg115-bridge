@@ -199,6 +199,8 @@ class AdminPanel:
             return await self._resume_all()
         if path == "/admin/api/tasks/clear-failed" and method == "POST":
             return await self._clear_tasks(("failed",), "失败")
+        if path == "/admin/api/tasks/clear-done" and method == "POST":
+            return await self._clear_tasks(("done",), "已完成")
         if path == "/admin/api/tasks/clear-all" and method == "POST":
             return await self._clear_tasks(None, "全部")
         if path.startswith("/admin/api/tasks/") and method == "POST":
@@ -670,6 +672,7 @@ border-radius:9px;padding:10px 14px;opacity:0;transition:.2s;max-width:420px}
 <button onclick="pauseAll()">⏸ 暂停全部</button>
 <button onclick="resumeAll()">▶ 恢复全部</button>
 <button class="danger" onclick="clearFailed()">清空失败</button>
+<button class="danger" onclick="clearDone()">清空已完成</button>
 <button class="danger" onclick="clearAll()">清空全部</button>
 <span class="muted" id="syncInfo"></span>
 </div>
@@ -780,6 +783,12 @@ async function clearFailed(){
  if(!confirm('清空所有失败任务记录？本地暂存文件不会被删除。'))return;
  try{const d=await api('/admin/api/tasks/clear-failed',{method:'POST'});
   toast(`已清空 ${d.deleted} 条失败记录`);loadTasks();
+ }catch(e){toast(e.message,true);}
+}
+async function clearDone(){
+ if(!confirm('清空所有已完成任务记录？本地文件不会被删除。'))return;
+ try{const d=await api('/admin/api/tasks/clear-done',{method:'POST'});
+  toast(`已清空 ${d.deleted} 条已完成记录`);loadTasks();
  }catch(e){toast(e.message,true);}
 }
 async function clearAll(){

@@ -460,6 +460,16 @@ class AdminTaskActionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data["deleted"], 1)
         self.assertIsNotNone(self.store.get_task(done_id))
 
+    async def test_clear_done_keeps_failed_tasks(self):
+        failed_id = self.store.create_task(kind="upload", chat_id=1, status="failed")
+        self.store.create_task(kind="upload", chat_id=1, status="done")
+        self.store.create_task(kind="upload", chat_id=1, status="done")
+        await self.login()
+        status, data = await self.post("/admin/api/tasks/clear-done")
+        self.assertEqual(status, 200)
+        self.assertEqual(data["deleted"], 2)
+        self.assertIsNotNone(self.store.get_task(failed_id))
+
     async def test_clear_all_cancels_downloads_and_removes_rows(self):
         self.store.create_task(kind="upload", chat_id=1, status="done")
         self.store.create_task(kind="offline", chat_id=1, status="paused")
