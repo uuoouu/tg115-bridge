@@ -168,6 +168,7 @@ class ServiceTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(p115.calls, [(urls, "/Offline/2026/02")])
         self.assertEqual(self.store.get_task(task_id)["status"], "done")
+        self.assertEqual(self.store.stats("2000-01-01")["total"]["offline"], 2)
 
     async def test_offline_without_urls_fails(self):
         task_id = self.store.create_task(

@@ -27,6 +27,9 @@ CREATE TABLE IF NOT EXISTS tasks (
     remote_path       TEXT    NOT NULL DEFAULT '',
     remote_id         TEXT    NOT NULL DEFAULT '',
     remote_state      TEXT    NOT NULL DEFAULT '',
+    downloaded_at     TEXT    NOT NULL DEFAULT '',
+    downloaded_bytes  INTEGER NOT NULL DEFAULT 0,
+    stats_counted     INTEGER NOT NULL DEFAULT 0,
     size              INTEGER NOT NULL DEFAULT 0,
     expected_size     INTEGER,
     payload           TEXT    NOT NULL DEFAULT '',
@@ -45,6 +48,13 @@ CREATE TABLE IF NOT EXISTS chat_settings (
     value      TEXT    NOT NULL,
     updated_at TEXT    NOT NULL,
     PRIMARY KEY (chat_id, bot, key)
+);
+
+CREATE TABLE IF NOT EXISTS stats_daily (
+    day              TEXT    PRIMARY KEY,
+    downloaded_files INTEGER NOT NULL DEFAULT 0,
+    downloaded_bytes INTEGER NOT NULL DEFAULT 0,
+    offline_files    INTEGER NOT NULL DEFAULT 0
 );
 """
 
@@ -92,14 +102,17 @@ class Store:
         columns = {
             row["name"] for row in self._conn.execute("PRAGMA table_info(tasks)")
         }
-        if "remote_id" not in columns:
-            self._conn.execute(
-                "ALTER TABLE tasks ADD COLUMN remote_id TEXT NOT NULL DEFAULT ''"
-            )
-        if "remote_state" not in columns:
-            self._conn.execute(
-                "ALTER TABLE tasks ADD COLUMN remote_state TEXT NOT NULL DEFAULT ''"
-            )
+        for name, ddl in (
+            ("remote_id", "TEXT NOT NULL DEFAULT ''"),
+            ("remote_state", "TEXT NOT NULL DEFAULT ''"),
+            ("downloaded_at", "TEXT NOT NULL DEFAULT ''"),
+            ("downloaded_bytes", "INTEGER NOT NULL DEFAULT 0"),
+            ("stats_counted", "INTEGER NOT NULL DEFAULT 0"),
+        ):
+            if name not in columns:
+                self._conn.execute(
+                    f"ALTER TABLE tasks ADD COLUMN {name} {ddl}"
+                )
 
     def close(self) -> None:
         self._conn.close()
@@ -205,6 +218,82 @@ class Store:
             cursor = self._conn.execute("DELETE FROM tasks")
         return cursor.rowcount
 
+    # ------------------------------------------------------------------ stats
+    def record_download(self, task_id: int, size: int, day: str) -> bool:
+        """Count a finished Telegram download once (survives task deletion)."""
+
+        row = self.get_task(task_id)
+        if not row or row["downloaded_at"]:
+            return False
+        now = iso(utcnow())
+        self._conn.execute(
+            "UPDATE tasks SET downloaded_at = ?, downloaded_bytes = ?, updated_at = ? "
+            "WHERE id = ?",
+            (now, int(size), now, task_id),
+        )
+        self._conn.execute(
+            """
+            INSERT INTO stats_daily (day, downloaded_files, downloaded_bytes, offline_files)
+            VALUES (?, 1, ?, 0)
+            ON CONFLICT(day) DO UPDATE SET
+                downloaded_files = downloaded_files + 1,
+                downloaded_bytes = downloaded_bytes + excluded.downloaded_bytes
+            """,
+            (day, int(size)),
+        )
+        return True
+
+    def record_offline(self, task_id: int, count: int, day: str) -> bool:
+        """Count accepted offline links once (one magnet/torrent per link)."""
+
+        row = self.get_task(task_id)
+        if not row or row["stats_counted"]:
+            return False
+        self._conn.execute(
+            "UPDATE tasks SET stats_counted = 1, updated_at = ? WHERE id = ?",
+            (iso(utcnow()), task_id),
+        )
+        self._conn.execute(
+            """
+            INSERT INTO stats_daily (day, downloaded_files, downloaded_bytes, offline_files)
+            VALUES (?, 0, 0, ?)
+            ON CONFLICT(day) DO UPDATE SET
+                offline_files = offline_files + excluded.offline_files
+            """,
+            (day, int(count)),
+        )
+        return True
+
+    def stats(self, today: str, days: int = 7) -> dict[str, Any]:
+        row = self._conn.execute(
+            "SELECT * FROM stats_daily WHERE day = ?", (today,)
+        ).fetchone()
+        totals = self._conn.execute(
+            "SELECT COALESCE(SUM(downloaded_files), 0) AS downloaded_files, "
+            "COALESCE(SUM(downloaded_bytes), 0) AS downloaded_bytes, "
+            "COALESCE(SUM(offline_files), 0) AS offline_files FROM stats_daily"
+        ).fetchone()
+        recent = self._conn.execute(
+            "SELECT * FROM stats_daily ORDER BY day DESC LIMIT ?", (days,)
+        ).fetchall()
+
+        def block(item: Any) -> dict[str, int]:
+            if item is None:
+                return {"files": 0, "bytes": 0, "offline": 0}
+            return {
+                "files": int(item["downloaded_files"]),
+                "bytes": int(item["downloaded_bytes"]),
+                "offline": int(item["offline_files"]),
+            }
+
+        return {
+            "day": today,
+            "today": block(row),
+            "total": block(totals),
+            "recent": [
+                {"day": item["day"], **block(item)} for item in reversed(recent)
+            ],
+        }
 
     def list_tasks(
         self,

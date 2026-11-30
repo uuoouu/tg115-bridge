@@ -105,6 +105,7 @@ async def _run() -> None:
         on_progress=notifier.progress,
         on_downloaded=queue.put,
         on_failure=notifier.failure,
+        tz=settings.tz,
     )
     services["upload"] = IngestService(settings, store, p115, notifier, LOGGER)
     services["offline"] = OfflineService(settings, store, p115, notifier, LOGGER)

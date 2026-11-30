@@ -52,6 +52,11 @@ class OfflineService:
             self.store.update_task(
                 task_id, status="done", remote_path=target, error=None
             )
+            try:
+                day = datetime.now(self.settings.tz).strftime("%Y-%m-%d")
+                self.store.record_offline(task_id, len(urls), day)
+            except Exception:  # noqa: BLE001 - stats must never break a submission
+                self.logger.exception("could not record offline stats")
             await self.notifier.edit(
                 task,
                 f"✅ 已提交 {len(urls)} 个链接到 115 离线下载\n"

@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from datetime import datetime, timezone
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -42,8 +43,10 @@ class MediaDownloader:
         on_progress: ProgressCallback,
         on_downloaded: DownloadedCallback,
         on_failure: FailureCallback,
+        tz: Any = timezone.utc,
     ) -> None:
         self.store = store
+        self.tz = tz
         self.workers = max(1, workers)
         self.logger = logger
         self.on_progress = on_progress
@@ -162,6 +165,11 @@ class MediaDownloader:
                 status="queued",
                 error=None,
             )
+            try:
+                day = datetime.now(self.tz).strftime("%Y-%m-%d")
+                self.store.record_download(job.task_id, size, day)
+            except Exception:  # noqa: BLE001 - stats must never break a download
+                self.logger.exception("could not record download stats")
             await self.on_downloaded(job.task_id)
         except asyncio.CancelledError:
             current = self.store.get_task(job.task_id)

@@ -101,6 +101,10 @@ class DownloaderTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(task["status"], "queued")
         self.assertEqual(task["size"], 5)
         self.assertTrue(Path(task["local_path"]).is_file())
+        self.assertTrue(task["downloaded_at"])
+        self.assertEqual(task["downloaded_bytes"], 5)
+        self.assertEqual(self.store.stats("2000-01-01")["total"]["files"], 1)
+        self.assertEqual(self.store.stats("2000-01-01")["total"]["bytes"], 5)
         self.assertEqual(self.failures, [])
 
     async def test_existing_destination_gets_unique_name(self):

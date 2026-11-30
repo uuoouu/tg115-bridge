@@ -23,6 +23,7 @@ import hmac
 import json
 import logging
 import time
+from datetime import datetime
 from http import HTTPStatus
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
@@ -187,6 +188,8 @@ class AdminPanel:
             return self._html(HTTPStatus.OK, _panel_page())
         if path == "/admin/api/tasks" and method == "GET":
             return self._tasks()
+        if path == "/admin/api/stats" and method == "GET":
+            return self._stats()
         if path == "/admin/api/fs" and method == "GET":
             return await self._fs_list(query)
         if path == "/admin/api/fs/delete" and method == "POST":
@@ -231,6 +234,11 @@ class AdminPanel:
         counts = self.store.counts_by_status()
         items = [self._task_view(row) for row in rows]
         return self._json(HTTPStatus.OK, {"ok": True, "tasks": items, "counts": counts})
+
+    def _stats(self) -> tuple[int, dict[str, str], bytes]:
+        today = datetime.now(self.settings.tz).strftime("%Y-%m-%d")
+        data = self.store.stats(today)
+        return self._json(HTTPStatus.OK, {"ok": True, **data})
 
     def _task_view(self, row: dict) -> dict:
         local = Path(row.get("local_path") or "")
@@ -625,46 +633,75 @@ def _panel_page() -> str:
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TG115 后台</title>
 <style>
-:root{{color-scheme:dark}}
+:root{color-scheme:dark;--bg:#0b0f16;--panel:#121824;--line:#243044;--text:#e8edf6;--muted:#8b9bb4;--accent:#4f8cff}
 *{box-sizing:border-box}
-body{margin:0;background:#12151c;color:#e6e9ef;font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
-header{display:flex;align-items:center;justify-content:space-between;padding:14px 22px;
-background:#171b23;border-bottom:1px solid #262d3a;position:sticky;top:0;z-index:5}
-h1{font-size:18px;margin:0;font-weight:600}
-h2{font-size:15px;margin:0 0 10px;color:#c8d1e0}
-button{background:#2a3140;color:#dfe6f2;border:1px solid #3a4354;border-radius:7px;
-padding:6px 11px;font-size:13px;cursor:pointer}
-button:hover{background:#364052}
-button.primary{background:#2563eb;border-color:#2563eb;color:#fff}
-button.danger{background:#7f1d1d;border-color:#991b1b;color:#fecaca}
-button.danger:hover{background:#991b1b}
-main{max-width:1180px;margin:20px auto;padding:0 16px;display:grid;gap:18px}
-section{background:#171b23;border:1px solid #262d3a;border-radius:12px;padding:16px}
+body{margin:0;color:var(--text);font:14px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif;
+background:radial-gradient(1100px 560px at 15% -10%,#1b2a4a 0%,transparent 62%),
+radial-gradient(900px 500px at 110% 8%,#15352c 0%,transparent 55%),var(--bg)}
+header{display:flex;align-items:center;justify-content:space-between;padding:13px 24px;
+background:rgba(13,18,27,.82);backdrop-filter:blur(10px);border-bottom:1px solid var(--line);
+position:sticky;top:0;z-index:5}
+.brand{display:flex;align-items:center;gap:11px}
+.logo{width:32px;height:32px;border-radius:10px;display:grid;place-items:center;font-weight:800;color:#06101f;
+background:linear-gradient(135deg,#4f8cff,#22d3ee);box-shadow:0 4px 18px rgba(79,140,255,.35)}
+h1{font-size:17px;margin:0;font-weight:650;letter-spacing:.01em}
+h2{font-size:15px;margin:0 0 12px;color:#d6deec;font-weight:600}
+button{background:#232d3e;color:#dfe6f2;border:1px solid #36435a;border-radius:9px;
+padding:7px 12px;font-size:13px;cursor:pointer;transition:background .15s,border-color .15s,transform .05s}
+button:hover{background:#2d3a4f;border-color:#486083}
+button:active{transform:translateY(1px)}
+button.primary{background:linear-gradient(135deg,#2f6fed,#4f8cff);border-color:#4f8cff;color:#fff}
+button.primary:hover{background:linear-gradient(135deg,#3a7bff,#6aa0ff)}
+button.danger{background:#3a191d;border-color:#6b2530;color:#fecaca}
+button.danger:hover{background:#4d2027;border-color:#8b2d3a}
+main{max-width:1240px;margin:22px auto;padding:0 18px;display:grid;gap:20px}
+section{background:linear-gradient(180deg,rgba(24,31,45,.92),rgba(16,22,33,.92));
+border:1px solid var(--line);border-radius:16px;padding:18px;box-shadow:0 12px 34px rgba(0,0,0,.28)}
 table{width:100%;border-collapse:collapse}
-th,td{text-align:left;padding:7px 8px;border-bottom:1px solid #232a36;vertical-align:top}
-th{color:#8b98ab;font-weight:500;font-size:12px;text-transform:uppercase;letter-spacing:.04em}
-.tablewrap{max-height:58vh;overflow:auto;border:1px solid #263041;border-radius:8px}
-.tablewrap thead th{position:sticky;top:0;background:#161c26;z-index:1}
+th,td{text-align:left;padding:8px;border-bottom:1px solid #202a3a;vertical-align:top}
+th{color:#8697af;font-weight:500;font-size:12px;text-transform:uppercase;letter-spacing:.05em}
+tbody tr:hover{background:rgba(79,140,255,.045)}
+.tablewrap{max-height:58vh;overflow:auto;border:1px solid #263041;border-radius:10px}
+.tablewrap thead th{position:sticky;top:0;background:#141b27;z-index:1}
 td.mono,.mono{font-family:ui-monospace,Consolas,monospace;font-size:12px;color:#a9b7cc;word-break:break-all}
-.status{display:inline-block;padding:2px 8px;border-radius:99px;font-size:12px;background:#243044;color:#bcd0ee}
-.status.done{background:#12351f;color:#86efac}.status.failed{background:#3d1717;color:#fca5a5}
+.status{display:inline-block;padding:2px 9px;border-radius:99px;font-size:12px;background:#22314a;color:#bcd0ee}
+.status.done{background:#103426;color:#6ee7b7}.status.failed{background:#3d1717;color:#fca5a5}
 .status.queued,.status.downloading,.status.uploading,.status.offline_submitting{background:#3a2f10;color:#fcd34d}
 .status.paused{background:#2b2f3a;color:#cbd5e1}
 .err{color:#f87171;font-size:12px}
 .muted{color:#7f8ca1;font-size:12px}
 .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
-input[type=text]{background:#11151d;border:1px solid #333c4d;color:#e6e9ef;border-radius:7px;
-padding:7px 10px;min-width:280px}
-#toast{position:fixed;right:18px;bottom:18px;background:#1f2937;border:1px solid #374151;
-border-radius:9px;padding:10px 14px;opacity:0;transition:.2s;max-width:420px}
+input[type=text]{background:#0f1621;border:1px solid #333c4d;color:#e6e9ef;border-radius:9px;
+padding:8px 11px;min-width:280px}
+#toast{position:fixed;right:18px;bottom:18px;background:#1b2433;border:1px solid #3a4a63;
+border-radius:10px;padding:11px 15px;opacity:0;transition:.2s;max-width:420px;box-shadow:0 10px 30px rgba(0,0,0,.35)}
 #toast.show{opacity:1}
 .counts{display:flex;gap:14px;flex-wrap:wrap;color:#93a0b5;font-size:12px;margin-bottom:10px}
 .counts b{color:#e6e9ef}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(330px,1fr));gap:14px}
+.kpi{background:linear-gradient(180deg,#111a28,#0d1420);border:1px solid #223149;border-radius:14px;padding:15px}
+.kpi-head{display:flex;align-items:center;gap:11px;margin-bottom:12px}
+.kpi-ico{width:38px;height:38px;border-radius:11px;display:grid;place-items:center;font-size:19px;
+background:linear-gradient(135deg,rgba(79,140,255,.22),rgba(34,211,238,.12));border:1px solid #27456e}
+.kpi-title{font-size:15px;font-weight:650}
+.metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:9px}
+.metric{background:#0c131e;border:1px solid #1e2a3d;border-radius:11px;padding:11px 12px}
+.metric .num{font-size:21px;font-weight:750;line-height:1.2;margin-bottom:3px}
+.metric .lbl{color:var(--muted);font-size:11px;letter-spacing:.03em}
+.trend{display:flex;align-items:flex-end;gap:7px;height:78px;margin-top:14px;padding-top:6px;border-top:1px dashed #1f2a3b}
+.trend .bar{flex:1;height:100%;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:5px}
+.trend .bar i{display:block;width:100%;min-height:3px;border-radius:5px 5px 2px 2px;
+background:linear-gradient(180deg,#4f8cff,#2453b0)}
+.trend .bar span{font-size:10px;color:#6f809a}
 </style></head><body>
-<header><h1>TG115 后台</h1>
+<header><div class="brand"><div class="logo">T</div><h1>TG115 控制台</h1></div>
 <div class="row"><span id="clock" class="muted"></span>
 <form method="post" action="/admin/logout"><button>退出登录</button></form></div></header>
 <main>
+<section>
+<h2>数据统计</h2>
+<div class="kpis" id="stats"><div class="muted">加载中…</div></div>
+</section>
 <section>
 <h2>最近任务</h2>
 <div class="row" style="align-items:center;gap:10px;margin-bottom:8px">
@@ -698,6 +735,31 @@ const $ = (id) => document.getElementById(id);
 function esc(v){return String(v??'').replace(/[&<>"']/g,(c)=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function fmtBytes(n){n=Number(n)||0;if(n<=0)return '0 B';const u=['B','KB','MB','GB','TB'];
  let i=0;while(n>=1024&&i<u.length-1){n/=1024;i++;}return (i===0?n.toFixed(0):n.toFixed(1))+' '+u[i];}
+function fmtInt(n){return (Number(n)||0).toLocaleString('zh-CN');}
+function statCard(title,icon,note,d){
+ return `<div class="kpi"><div class="kpi-head"><div class="kpi-ico">${icon}</div>
+ <div><div class="kpi-title">${title}</div><div class="muted">${note}</div></div></div>
+ <div class="metrics">
+  <div class="metric"><div class="num">${fmtInt(d.files)}</div><div class="lbl">直接下载文件</div></div>
+  <div class="metric"><div class="num">${fmtBytes(d.bytes)}</div><div class="lbl">代理流量</div></div>
+  <div class="metric"><div class="num">${fmtInt(d.offline)}</div><div class="lbl">离线下载</div></div>
+ </div></div>`;
+}
+async function loadStats(){
+ try{
+  const s=await api('/admin/api/stats');
+  const bars=(s.recent||[]).map(r=>{
+   const total=(r.files||0)+(r.offline||0);
+   const h=Math.max(3,Math.round(total/Math.max(1,...s.recent.map(x=>(x.files||0)+(x.offline||0)))*100));
+   return `<div class="bar" title="${r.day}：下载 ${r.files} · 离线 ${r.offline} · ${fmtBytes(r.bytes)}">
+    <i style="height:${h}%"></i><span>${r.day.slice(5)}</span></div>`;
+  }).join('');
+  $('stats').innerHTML=statCard('今日','📅','按北京时间自然日',s.today)+statCard('历史总计','📈','自建库以来累计',s.total)
+    +`<div class="kpi"><div class="kpi-head"><div class="kpi-ico">📊</div>
+      <div><div class="kpi-title">近 7 天趋势</div><div class="muted">柱高 = 直接下载 + 离线下载</div></div></div>
+      <div class="trend">${bars||'<div class="muted">暂无数据</div>'}</div></div>`;
+ }catch(e){/* keep old stats on transient errors */}
+}
 function toast(msg, isErr){const t=$('toast');t.textContent=msg;t.style.borderColor=isErr?'#7f1d1d':'#374151';t.classList.add('show');
  clearTimeout(t._timer);t._timer=setTimeout(()=>t.classList.remove('show'),3200);}
 async function api(url, opts={}){
@@ -827,6 +889,6 @@ async function deleteSelected(){
  try{await api('/admin/api/fs/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids})});
   toast('已删除 '+ids.length+' 项');browse();}catch(e){toast(e.message,true);}
 }
-loadTasks();setInterval(loadTasks,5000);
+loadTasks();loadStats();setInterval(loadTasks,5000);setInterval(loadStats,15000);
 setInterval(()=>{$('clock').textContent=new Date().toLocaleTimeString('zh-CN',{hour12:false});},1000);
 </script></body></html>"""

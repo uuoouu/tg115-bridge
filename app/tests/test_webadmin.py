@@ -117,11 +117,27 @@ class AdminTest(unittest.IsolatedAsyncioTestCase):
         status, _, body = await self.call("GET", "/admin", {"cookie": self.cookie})
         self.assertEqual(status, 200)
         self.assertIn("最近任务", body.decode("utf-8"))
+        self.assertIn("数据统计", body.decode("utf-8"))
         status, _, body = await self.call(
             "GET", "/admin/api/tasks", {"cookie": self.cookie}
         )
         self.assertEqual(status, 200)
         self.assertTrue(json.loads(body)["ok"])
+
+    async def test_stats_endpoint(self):
+        await self.login()
+        task = self.store.create_task(kind="upload", chat_id=1, filename="a.mp4")
+        self.store.record_download(task, 2048, "2026-12-01")
+        status, _, body = await self.call(
+            "GET", "/admin/api/stats", {"cookie": self.cookie}
+        )
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertTrue(data["ok"])
+        self.assertIn("today", data)
+        self.assertIn("total", data)
+        self.assertGreaterEqual(data["total"]["files"], 1)
+        self.assertIn("recent", data)
 
     async def test_api_requires_login(self):
         status, _, body = await self.call("GET", "/admin/api/tasks", {})

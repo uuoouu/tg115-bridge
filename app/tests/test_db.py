@@ -37,6 +37,28 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(updated["size"], 10)
         self.assertIsNotNone(updated["finished_at"])
 
+    def test_record_download_counts_once_and_survives_clearing(self):
+        task = self._task()
+        self.assertTrue(self.store.record_download(task["id"], 1000, "2026-12-01"))
+        self.assertFalse(self.store.record_download(task["id"], 1000, "2026-12-01"))
+        stats = self.store.stats("2026-12-01")
+        self.assertEqual(stats["today"], {"files": 1, "bytes": 1000, "offline": 0})
+        self.assertEqual(stats["total"], {"files": 1, "bytes": 1000, "offline": 0})
+        self.store.delete_tasks(None)
+        self.assertEqual(
+            self.store.stats("2026-12-01")["total"],
+            {"files": 1, "bytes": 1000, "offline": 0},
+        )
+
+    def test_record_offline_counts_links_once(self):
+        task = self._task(kind="offline")
+        self.assertTrue(self.store.record_offline(task["id"], 3, "2026-12-01"))
+        self.assertFalse(self.store.record_offline(task["id"], 3, "2026-12-01"))
+        stats = self.store.stats("2026-12-02")
+        self.assertEqual(stats["today"], {"files": 0, "bytes": 0, "offline": 0})
+        self.assertEqual(stats["total"]["offline"], 3)
+        self.assertEqual([row["day"] for row in stats["recent"]], ["2026-12-01"])
+
     def test_update_rejects_unknown_fields(self):
         task = self._task()
         with self.assertRaises(ValueError):
