@@ -32,6 +32,7 @@ from .config import Settings
 from .core.p115 import P115APIError, P115Service
 from .db import FINISHED_STATUSES, Store
 from .paths import format_bytes, normalize_remote_dir
+from .version import build_info
 
 COOKIE_NAME = "tg115_admin"
 COOKIE_MAX_AGE = 7 * 24 * 3600
@@ -190,6 +191,8 @@ class AdminPanel:
             return self._tasks()
         if path == "/admin/api/stats" and method == "GET":
             return self._stats()
+        if path == "/admin/api/version" and method == "GET":
+            return self._json(HTTPStatus.OK, {"ok": True, **build_info()})
         if path == "/admin/api/fs" and method == "GET":
             return await self._fs_list(query)
         if path == "/admin/api/fs/delete" and method == "POST":
@@ -688,14 +691,18 @@ background:linear-gradient(135deg,rgba(79,140,255,.22),rgba(34,211,238,.12));bor
 .metric{background:#0c131e;border:1px solid #1e2a3d;border-radius:11px;padding:11px 12px}
 .metric .num{font-size:21px;font-weight:750;line-height:1.2;margin-bottom:3px}
 .metric .lbl{color:var(--muted);font-size:11px;letter-spacing:.03em}
-.trend{display:flex;align-items:flex-end;gap:7px;height:78px;margin-top:14px;padding-top:6px;border-top:1px dashed #1f2a3b}
-.trend .bar{flex:1;height:100%;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:5px}
-.trend .bar i{display:block;width:100%;min-height:3px;border-radius:5px 5px 2px 2px;
-background:linear-gradient(180deg,#4f8cff,#2453b0)}
-.trend .bar span{font-size:10px;color:#6f809a}
+.trend{display:grid;grid-template-columns:repeat(7,1fr);gap:9px;height:96px;margin-top:14px;padding-top:8px;border-top:1px dashed #1f2a3b}
+.trend .bar{display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:5px;height:100%;min-width:0}
+.trend .bar i{display:block;width:68%;max-width:38px;min-height:4px;border-radius:5px 5px 2px 2px;
+background:linear-gradient(180deg,#4f8cff,#2453b0);transition:height .25s ease}
+.trend .bar i.zero{height:4px;background:#26344a}
+.trend .bar span{font-size:10px;color:#6f809a;white-space:nowrap;overflow:hidden;text-overflow:clip}
+.trend-empty{grid-column:1/-1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;height:100%;color:#6f809a;font-size:12px}
+.trend-empty b{color:#93a4bd;font-size:13px;font-weight:600}
+.build{font-size:11px;color:#8ea0bb;background:#141d2b;border:1px solid #26344a;border-radius:99px;padding:3px 9px;white-space:nowrap}
 </style></head><body>
 <header><div class="brand"><div class="logo">T</div><h1>TG115 控制台</h1></div>
-<div class="row"><span id="clock" class="muted"></span>
+<div class="row"><span class="build" id="build" title="构建版本">构建 …</span><span id="clock" class="muted"></span>
 <form method="post" action="/admin/logout"><button>退出登录</button></form></div></header>
 <main>
 <section>
@@ -748,17 +755,34 @@ function statCard(title,icon,note,d){
 async function loadStats(){
  try{
   const s=await api('/admin/api/stats');
-  const bars=(s.recent||[]).map(r=>{
+  const days=(s.recent&&s.recent.length)?s.recent:[{day:'',files:0,offline:0,bytes:0}];
+  const max=Math.max(1,...days.map(x=>(x.files||0)+(x.offline||0)));
+  const active=days.some(x=>(x.files||0)+(x.offline||0)>0);
+  const bars=days.map(r=>{
    const total=(r.files||0)+(r.offline||0);
-   const h=Math.max(3,Math.round(total/Math.max(1,...s.recent.map(x=>(x.files||0)+(x.offline||0)))*100));
-   return `<div class="bar" title="${r.day}：下载 ${r.files} · 离线 ${r.offline} · ${fmtBytes(r.bytes)}">
-    <i style="height:${h}%"></i><span>${r.day.slice(5)}</span></div>`;
+   const h=total?Math.max(7,Math.round(total/max*100)):0;
+   const tip=`${r.day}：下载 ${r.files} · 离线 ${r.offline} · ${fmtBytes(r.bytes)}`;
+   return `<div class="bar" title="${tip}">${total?`<i style="height:${h}%"></i>`:'<i class="zero"></i>'}<span>${esc((r.day||'').slice(5))}</span></div>`;
   }).join('');
+  const trend=active
+   ?`<div class="trend">${bars}</div>`
+   :`<div class="trend"><div class="trend-empty"><b>近 7 天暂无记录</b><span>完成一次下载或提交一条离线链接后，这里会出现柱状图</span></div></div>`;
   $('stats').innerHTML=statCard('今日','📅','按北京时间自然日',s.today)+statCard('历史总计','📈','自建库以来累计',s.total)
     +`<div class="kpi"><div class="kpi-head"><div class="kpi-ico">📊</div>
       <div><div class="kpi-title">近 7 天趋势</div><div class="muted">柱高 = 直接下载 + 离线下载</div></div></div>
-      <div class="trend">${bars||'<div class="muted">暂无数据</div>'}</div></div>`;
+      ${trend}</div>`;
  }catch(e){/* keep old stats on transient errors */}
+}
+function fmtBuild(v){
+ if(!v) return '构建 …';
+ const commit=v.short||'dev';
+ const run=v.build?` · #${v.build}`:'';
+ return `构建 ${commit}${run}`;
+}
+async function loadVersion(){
+ try{const v=await api('/admin/api/version');$('build').textContent=fmtBuild(v);
+  $('build').title=`提交 ${v.commit||'dev'}${v.build?' · 构建号 #'+v.build:''}`;
+ }catch(e){/* keep placeholder */}
 }
 function toast(msg, isErr){const t=$('toast');t.textContent=msg;t.style.borderColor=isErr?'#7f1d1d':'#374151';t.classList.add('show');
  clearTimeout(t._timer);t._timer=setTimeout(()=>t.classList.remove('show'),3200);}
@@ -889,6 +913,6 @@ async function deleteSelected(){
  try{await api('/admin/api/fs/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids})});
   toast('已删除 '+ids.length+' 项');browse();}catch(e){toast(e.message,true);}
 }
-loadTasks();loadStats();setInterval(loadTasks,5000);setInterval(loadStats,15000);
+loadTasks();loadStats();loadVersion();setInterval(loadTasks,5000);setInterval(loadStats,15000);
 setInterval(()=>{$('clock').textContent=new Date().toLocaleTimeString('zh-CN',{hour12:false});},1000);
 </script></body></html>"""

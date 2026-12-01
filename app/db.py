@@ -7,7 +7,7 @@ short and synchronous, so this is enough for a personal NAS deployment.
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -273,10 +273,6 @@ class Store:
             "COALESCE(SUM(downloaded_bytes), 0) AS downloaded_bytes, "
             "COALESCE(SUM(offline_files), 0) AS offline_files FROM stats_daily"
         ).fetchone()
-        recent = self._conn.execute(
-            "SELECT * FROM stats_daily ORDER BY day DESC LIMIT ?", (days,)
-        ).fetchall()
-
         def block(item: Any) -> dict[str, int]:
             if item is None:
                 return {"files": 0, "bytes": 0, "offline": 0}
@@ -286,13 +282,26 @@ class Store:
                 "offline": int(item["offline_files"]),
             }
 
+        # Return a continuous range (oldest -> newest) so the chart keeps a
+        # stable 7-day axis even on days without activity.
+        days = max(1, int(days))
+        end = date.fromisoformat(today)
+        start = end - timedelta(days=days - 1)
+        rows = self._conn.execute(
+            "SELECT * FROM stats_daily WHERE day >= ? AND day <= ?",
+            (start.isoformat(), end.isoformat()),
+        ).fetchall()
+        by_day = {item["day"]: item for item in rows}
+        recent = []
+        for offset in range(days):
+            day = (start + timedelta(days=offset)).isoformat()
+            recent.append({"day": day, **block(by_day.get(day))})
+
         return {
             "day": today,
             "today": block(row),
             "total": block(totals),
-            "recent": [
-                {"day": item["day"], **block(item)} for item in reversed(recent)
-            ],
+            "recent": recent,
         }
 
     def list_tasks(

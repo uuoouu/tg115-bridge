@@ -3,11 +3,15 @@ FROM python:3.12-slim
 # Use a PyPI mirror when the NAS has slow access to pypi.org:
 #   docker compose build --build-arg PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
 ARG PIP_INDEX_URL=https://pypi.org/simple
+ARG APP_VERSION=dev
+ARG APP_BUILD=
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
-    TZ=Asia/Shanghai
+    TZ=Asia/Shanghai \
+    APP_VERSION=$APP_VERSION \
+    APP_BUILD=$APP_BUILD
 
 WORKDIR /app
 

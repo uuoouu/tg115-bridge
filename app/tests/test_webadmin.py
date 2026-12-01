@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 from .support import TempDir
 from app.config import load_settings
@@ -126,8 +128,11 @@ class AdminTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_stats_endpoint(self):
         await self.login()
+        from datetime import datetime
+
+        today = datetime.now(self.settings.tz).strftime("%Y-%m-%d")
         task = self.store.create_task(kind="upload", chat_id=1, filename="a.mp4")
-        self.store.record_download(task, 2048, "2026-12-01")
+        self.store.record_download(task, 2048, today)
         status, _, body = await self.call(
             "GET", "/admin/api/stats", {"cookie": self.cookie}
         )
@@ -137,7 +142,24 @@ class AdminTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("today", data)
         self.assertIn("total", data)
         self.assertGreaterEqual(data["total"]["files"], 1)
-        self.assertIn("recent", data)
+        self.assertEqual(len(data["recent"]), 7)
+        days = {row["day"]: row for row in data["recent"]}
+        self.assertIn(today, days)
+        self.assertEqual(days[today]["files"], 1)
+
+    async def test_version_endpoint(self):
+        await self.login()
+        with patch.dict(
+            os.environ, {"APP_VERSION": "c92f3f5deadbeef", "APP_BUILD": "42"}
+        ):
+            status, _, body = await self.call(
+                "GET", "/admin/api/version", {"cookie": self.cookie}
+            )
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["short"], "c92f3f5")
+        self.assertEqual(data["build"], "42")
 
     async def test_api_requires_login(self):
         status, _, body = await self.call("GET", "/admin/api/tasks", {})

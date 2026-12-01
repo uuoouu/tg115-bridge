@@ -57,7 +57,12 @@ class StoreTest(unittest.TestCase):
         stats = self.store.stats("2026-12-02")
         self.assertEqual(stats["today"], {"files": 0, "bytes": 0, "offline": 0})
         self.assertEqual(stats["total"]["offline"], 3)
-        self.assertEqual([row["day"] for row in stats["recent"]], ["2026-12-01"])
+        self.assertEqual(len(stats["recent"]), 7)
+        self.assertEqual(stats["recent"][0]["day"], "2026-11-26")
+        self.assertEqual(stats["recent"][-1]["day"], "2026-12-02")
+        by_day = {row["day"]: row for row in stats["recent"]}
+        self.assertEqual(by_day["2026-12-01"]["offline"], 3)
+        self.assertEqual(by_day["2026-12-02"]["offline"], 0)
 
     def test_update_rejects_unknown_fields(self):
         task = self._task()
